@@ -23,7 +23,19 @@
   };
   const sampleFit = { leftEye: { x: 336, y: 425 }, rightEye: { x: 548, y: 422 }, nose: { x: 421, y: 554 }, mouth: { x: 444, y: 666 } };
   const sample = new Image();
-  sample.src = document.querySelector('meta[name="sample-portrait"]').content;
+  const sampleName = 'Sample portrait · Buster Keaton';
+  let sampleLoading;
+
+  function loadSample() {
+    if (!sampleLoading) {
+      sample.src = document.querySelector('meta[name="sample-portrait"]').content;
+      sampleLoading = sample.decode().catch(error => {
+        sampleLoading = null;
+        throw error;
+      });
+    }
+    return sampleLoading;
+  }
   let current = null;
   let look = 'classic';
   let after = true;
@@ -107,11 +119,14 @@
     renderPortrait(photo, after ? turnAnchors(current.anchors, current.rotation) : null);
     const label = after ? styles[look] : 'The Original';
     framePrint(label);
+    print.hidden = false;
+    el('sample-print').hidden = true;
     el('caption').textContent = label;
     print.setAttribute('aria-label', label + ', ' + current.name + '. ' + el('print-credit').textContent);
   }
 
-  function queueDraw() {
+  async function queueDraw() {
+    if (!await portraitReady()) return;
     cancelAnimationFrame(paintFrame);
     paintFrame = requestAnimationFrame(draw);
   }
@@ -123,11 +138,31 @@
     queueDraw();
   }
 
-  function showPhoto(source, anchors, name, isSample, tip) {
-    if (fitDialog.open) fitDialog.close();
+  function setPortrait(source, anchors, name, isSample) {
     current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, manuallyPlaced: false };
     photo.width = source.naturalWidth || source.width;
     photo.height = source.naturalHeight || source.height;
+  }
+
+  // The first print is already painted in the HTML. Load its editable photo
+  // only when somebody changes the sample, opens placement, or downloads it.
+  async function portraitReady() {
+    if (current) return true;
+    const id = loadId;
+    try {
+      await loadSample();
+      if (id !== loadId || (current && !current.isSample)) return false;
+      if (!current) setPortrait(sample, sampleFit, sampleName, true);
+      return true;
+    } catch {
+      if (id === loadId) el('notice').textContent = 'Couldn’t load the sample. Upload a portrait to start painting.';
+      return false;
+    }
+  }
+
+  function showPhoto(source, anchors, name, isSample, tip) {
+    if (fitDialog.open) fitDialog.close();
+    setPortrait(source, anchors, name, isSample);
     el('filename').textContent = name;
     el('filename').title = name;
     el('restore').hidden = isSample;
@@ -135,16 +170,14 @@
     el('placement-tip').textContent = tip;
     el('notice').textContent = '';
     compare(true);
-    el('save').disabled = false;
-    el('place').disabled = false;
   }
 
   async function useSample() {
     const id = ++loadId;
     try {
-      await sample.decode();
+      await loadSample();
       if (id !== loadId) return;
-      showPhoto(sample, sampleFit, 'Sample portrait · Buster Keaton', true, 'Move the points or rotate the makeup.');
+      showPhoto(sample, sampleFit, sampleName, true, 'Move the points or rotate the makeup.');
     } catch {
       if (id === loadId) el('notice').textContent = 'Upload a portrait to start painting.';
     }
@@ -333,7 +366,11 @@
     handles.hide();
     setRefining(false);
     renderPortrait(fitPhoto, null);
-    drawFitExample();
+    const example = el('fit-example-art');
+    loadSample().then(() => {
+      example.hidden = false;
+      drawFitExample();
+    }, () => { example.hidden = true; });
     selectedPoints = [];
     cursor = null;
     showCursor = keyboard;
@@ -341,8 +378,8 @@
     el('fit-surface').focus({ preventScroll: true });
   }
 
-  el('place').addEventListener('click', event => {
-    if (!current) return;
+  el('place').addEventListener('click', async event => {
+    if (!await portraitReady() || fitDialog.open) return;
     const scale = Math.min(1, 1000 / Math.max(photo.width, photo.height));
     fitPhoto.width = Math.max(1, Math.round(photo.width * scale));
     fitPhoto.height = Math.max(1, Math.round(photo.height * scale));
@@ -409,8 +446,8 @@
   el('help-open').addEventListener('click', () => guide.showModal());
   el('help-close').addEventListener('click', () => guide.close());
 
-  el('save').addEventListener('click', () => {
-    if (!current) return;
+  el('save').addEventListener('click', async () => {
+    if (!await portraitReady()) return;
     const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
     const filename = base + '-' + (after ? look : 'original') + '.png';
     const failed = () => { el('notice').textContent = 'Couldn’t save this portrait. Try opening a photo again.'; };
@@ -430,7 +467,5 @@
     } catch { failed(); }
   });
 
-  el('save').disabled = true;
-  el('place').disabled = true;
-  useSample();
+  for (const control of document.querySelectorAll('[data-editor-control]')) control.disabled = false;
 })();

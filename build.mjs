@@ -1,19 +1,96 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, extname, join, parse } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { transform } from 'esbuild';
 
-// Bundle the studio into a portable HTML file that also works from file://.
-const root = new URL('./', import.meta.url);
-const read = (name, encoding = 'utf8') => readFile(new URL(name, root), encoding);
-let html = await read('index.html');
-const css = await read('studio.css');
-html = html.replace('<link rel="stylesheet" href="studio.css">', () => '<style>' + css + '</style>');
-for (const match of [...html.matchAll(/^[ \t]*<script defer src="([^"]+)"><\/script>\r?\n/gm)]) {
-  const script = await read(match[1]);
-  html = html.replace(match[0], '');
-  html = html.replace('</body>', () => '<script>\n' + script + '\n</script>\n</body>');
+const root = fileURLToPath(new URL('.', import.meta.url));
+const read = (path, encoding) => readFile(join(root, path), encoding);
+const source = await read('index.html', 'utf8');
+const webFiles = new Map();
+
+function versioned(path, contents) {
+  const hash = createHash('sha256').update(contents).digest('hex').slice(0, 12);
+  const { dir, name, ext } = parse(path);
+  return (dir ? dir + '/' : '') + name + '.' + hash + ext;
 }
-const portrait = await read('assets/portrait.jpg', null);
-html = html.replace('content="assets/portrait.jpg"', () => 'content="data:image/jpeg;base64,' + portrait.toString('base64') + '"');
-const credits = await read('assets/credits.txt');
-html = html.replace('</html>', () => '<!-- Sample photograph credits\n' + credits + '\n-->\n</html>');
-await mkdir(new URL('dist/', root), { recursive: true });
-await writeFile(new URL('dist/index.html', root), html);
+
+const scriptTags = [...source.matchAll(/<script defer src="([^"]+)"><\/script>/g)];
+const styleTags = [...source.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)];
+
+async function minify(tags, loader) {
+  if (!tags.length) throw new Error('Missing ' + loader + ' entry in index.html');
+  const parts = await Promise.all(tags.map(match => read(match[1], 'utf8')));
+  const result = await transform(parts.join(loader === 'js' ? '\n;\n' : '\n'), {
+    loader, target: ['es2022', 'safari16.4'], minify: true, legalComments: 'inline',
+  });
+  return result.code;
+}
+
+const [js, css] = await Promise.all([minify(scriptTags, 'js'), minify(styleTags, 'css')]);
+const jsPath = versioned('assets/studio.js', js);
+const cssPath = versioned('assets/studio.css', css);
+webFiles.set(jsPath, js);
+webFiles.set(cssPath, css);
+
+function putBundle(html, tags, replacement) {
+  for (const [i, match] of tags.entries()) {
+    html = html.replace(match[0], () => i === 0 ? replacement : '');
+  }
+  return html;
+}
+
+const imageTypes = {
+  '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png',
+  '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
+};
+
+// Only rewrite actual page resources. Sharing links, JSON-LD, canonical URLs
+// and social image metadata retain their public addresses in both editions.
+function mapImages(html, rewrite) {
+  return html.replace(/<(?:img|link|meta)\b[^>]*>/gi, tag => {
+    const ref = tag.match(/\s(?:src|href|content)="([^"]+)"/);
+    if (!ref || !imageTypes[extname(ref[1])] || /^(?:[a-z]+:|\/|#)/i.test(ref[1])) return tag;
+    if (tag.startsWith('<meta') && !tag.includes('name="sample-portrait"')) return tag;
+    return tag.replace(ref[1], () => rewrite(ref[1]));
+  });
+}
+
+const paths = new Set();
+mapImages(source, path => { paths.add(path); return path; });
+const images = new Map(await Promise.all([...paths].map(async path => {
+  const bytes = await read(path);
+  // Standard icon paths also work for browsers that discover them by name.
+  const url = path.startsWith('assets/') ? versioned(path, bytes) : path;
+  webFiles.set(url, bytes);
+  return [path, { url, data: 'data:' + imageTypes[extname(path)] + ';base64,' + bytes.toString('base64') }];
+})));
+
+let web = mapImages(source, path => images.get(path).url);
+web = putBundle(web, styleTags, '<link rel="stylesheet" href="' + cssPath + '">');
+web = putBundle(web, scriptTags, '<script defer src="' + jsPath + '"></script>');
+webFiles.set('index.html', web);
+
+const icons = (await readdir(root)).filter(name => /^(?:favicon|apple-touch-icon)[\w-]*\.(?:ico|png|svg)$/.test(name));
+const publicPaths = ['robots.txt', 'sitemap.xml', 'assets/social-preview.jpg', 'assets/credits.txt', ...icons];
+await Promise.all(publicPaths.map(async path => webFiles.set(path, await read(path))));
+
+// Inline all runtime resources in the portable edition. Preloads are useful
+// over HTTP but would duplicate the embedded image data inside this file.
+let offline = source.replace(/<link\b(?=[^>]*\brel="preload")[^>]*>/gi, '');
+offline = mapImages(offline, path => images.get(path).data);
+offline = putBundle(offline, styleTags, '<style>' + css + '</style>');
+offline = putBundle(offline, scriptTags, '');
+offline = offline.replace('</body>', () => '<script>' + js + '</script>\n</body>');
+offline = offline.replace('</html>', () => '<!-- Sample photograph credits\n' + webFiles.get('assets/credits.txt').toString() + '\n-->\n</html>');
+
+const dist = join(root, 'dist');
+await rm(dist, { recursive: true, force: true });
+await Promise.all([...webFiles].map(async ([path, contents]) => {
+  const file = join(dist, path);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, contents);
+}));
+await mkdir(join(root, 'offline'), { recursive: true });
+await writeFile(join(root, 'offline/clown-booth.html'), offline);
+console.log('Built dist/index.html and offline/clown-booth.html');

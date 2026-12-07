@@ -1,0 +1,67 @@
+.booth-footer {
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+
+.booth-footer > span { min-height: 38px; }
+.booth-share {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 4px 12px;
+  font-size: .83rem;
+}
+
+.share-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.share-actions > * {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.share-icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.share-actions > :hover { background: #ede9da; border-color: var(--muted); }
+.share-actions > :focus-visible { outline: 3px solid #126479; outline-offset: 2px; }
+#share-status { flex-basis: 100%; margin: 0; text-align: right; color: var(--muted); }
+#share-status:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+#share-url {
+  width: min(240px, 100%);
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--ink);
+}
+
+@media (max-width: 700px) {
+  .booth-footer { flex-direction: column-reverse; align-items: center; gap: 8px; }
+  .booth-footer > span { min-height: auto; }
+  .booth-share { justify-content: center; }
+  .share-actions { justify-content: center; }
+  #share-status { text-align: center; }
+}

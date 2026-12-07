@@ -3,17 +3,60 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="sample-portrait" content="assets/portrait.jpg">
-  <meta name="theme-color" content="#fbf7ee">
-  <meta name="description" content="Turn a portrait into a clown, right in your browser. Pick a look, adjust the greasepaint, and take the picture home.">
-  <title>Clown Booth — Photo studio</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23c64230'/%3E%3Cellipse cx='23' cy='21' rx='7' ry='5' fill='%23ffe2cf'/%3E%3C/svg%3E">
+  <title>Clown Booth – Free Clown Makeup Photo Editor</title>
+  <meta name="description" content="Try six clown makeup filters on your photo, from a classic red nose to Harlequin diamonds. Adjust the face paint and save a framed PNG for free, all on your device.">
+  <link rel="canonical" href="https://clownbooth.com/">
+  <link rel="preload" href="assets/classic-print.webp" as="image" type="image/webp" fetchpriority="high">
+  <meta name="theme-color" content="#faf7ee">
+  <meta name="robots" content="max-image-preview:large">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Clown Booth">
+  <meta property="og:title" content="Clown Booth – Play the fool.">
+  <meta property="og:description" content="Give a perfectly respectable portrait a red nose, Pierrot tears, or Harlequin diamonds. Try six free clown looks and take home a framed print.">
+  <meta property="og:url" content="https://clownbooth.com/">
+  <meta property="og:image" content="https://clownbooth.com/assets/social-preview.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Clown Booth with a framed portrait of Buster Keaton in clown makeup">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Clown Booth – Play the fool.">
+  <meta name="twitter:description" content="Try six clown looks on your photo and take home a framed print.">
+  <meta name="twitter:image" content="https://clownbooth.com/assets/social-preview.jpg">
+  <meta name="twitter:image:alt" content="Clown Booth with a framed portrait of Buster Keaton in clown makeup">
+  <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="favicon-96.png" type="image/png" sizes="96x96">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
+  <meta name="sample-portrait" content="assets/portrait.webp">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite", "@id": "https://clownbooth.com/#website",
+        "name": "Clown Booth", "url": "https://clownbooth.com/", "inLanguage": "en"
+      },
+      {
+        "@type": "WebApplication", "@id": "https://clownbooth.com/#editor",
+        "name": "Clown Booth", "url": "https://clownbooth.com/",
+        "isPartOf": {"@id": "https://clownbooth.com/#website"},
+        "description": "A free photo editor with six clown makeup styles, adjustable placement, and framed PNG downloads. Photos are processed on your device.",
+        "applicationCategory": "MultimediaApplication", "operatingSystem": "Any",
+        "browserRequirements": "Requires JavaScript and HTML canvas to edit photos.",
+        "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "image": "https://clownbooth.com/assets/social-preview.jpg", "inLanguage": "en"
+      }
+    ]
+  }
+  </script>
   <link rel="stylesheet" href="studio.css">
-  <script defer src="illustrations.js"></script>
+  <link rel="stylesheet" href="share.css">
   <script defer src="paint.js"></script>
   <script defer src="photo.js"></script>
   <script defer src="drag-points.js"></script>
   <script defer src="studio.js"></script>
+  <script defer src="share.js"></script>
 </head>
 <body>
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -31,59 +74,82 @@
   </svg>
   <header class="masthead">
     <div class="wrap mast-inner">
-      <div class="brand"><canvas id="brand-face" width="128" height="128" aria-hidden="true"></canvas><span>Clown Booth</span></div>
-      <button class="help-button" id="help-open" type="button"><svg class="ico"><use href="#help"/></svg>How it works</button>
+      <div class="brand"><img id="brand-face" src="assets/mascot.svg" width="128" height="128" alt=""><span>Clown Booth</span></div>
+      <button class="help-button" id="help-open" data-editor-control disabled type="button"><svg class="ico"><use href="#help"/></svg>How it works</button>
     </div>
   </header>
   <main class="wrap">
     <section class="intro" aria-labelledby="title">
       <div><h1 id="title">Play the <em>fool.</em></h1>
-      <p>Turn a perfectly respectable portrait into a clown.</p></div>
+      <p>Turn a perfectly respectable portrait into a clown with six free makeup filters.</p></div>
       <div class="upload-group">
-        <button type="button" class="button primary" id="upload-photo"><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
+        <button type="button" class="button primary" id="upload-photo" data-editor-control disabled><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
         <span>JPG, PNG or WebP</span>
         <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
       </div>
     </section>
+    <noscript><p class="no-script-note">You’re viewing the sample print. Enable JavaScript to paint your own photo and download a framed PNG.</p></noscript>
     <div class="workspace">
       <section class="preview panel" id="preview" aria-labelledby="preview-heading">
         <div class="preview-head">
           <h2 class="label" id="preview-heading"><svg class="ico"><use href="#eye"/></svg>Live preview</h2>
-          <div class="compare" role="group" aria-label="Photo comparison"><button type="button" id="before" aria-pressed="false">Before</button><button type="button" id="after" aria-pressed="true">After</button></div>
+          <div class="compare" role="group" aria-label="Photo comparison"><button type="button" id="before" data-editor-control disabled aria-pressed="false">Before</button><button type="button" id="after" data-editor-control disabled aria-pressed="true">After</button></div>
         </div>
         <div class="stage" id="stage">
           <div class="stage-art" aria-hidden="true"><i class="spark s1"></i><i class="spark s2"></i><i class="spark s3"></i><i class="spark s4"></i><i class="spark s5"></i><i class="spark s6"></i></div>
-          <canvas id="print" class="print" width="600" height="700" role="img" aria-label="Framed clown portrait">
+          <img class="print" id="sample-print" src="assets/classic-print.webp" width="856" height="972" fetchpriority="high" alt="Buster Keaton wearing The Classic clown makeup in a cream photo frame">
+          <canvas hidden id="print" class="print" width="600" height="700" role="img" aria-label="Framed clown portrait">
             <span id="caption">The Classic</span> · <span id="print-credit">Made @ clownbooth.com</span>
           </canvas>
           <canvas id="photo" width="600" height="600" hidden aria-hidden="true"></canvas>
           <div class="drop-banner" hidden>Drop your portrait</div>
         </div>
-        <div class="preview-foot"><span class="filename"><svg class="ico"><use href="#image"/></svg><span id="filename">Sample portrait</span></span><button type="button" class="text-button" id="restore" hidden>Use sample</button><span id="drop-hint">Or drop a photo here</span></div>
+        <div class="preview-foot"><span class="filename"><svg class="ico"><use href="#image"/></svg><span id="filename">Sample portrait · Buster Keaton</span></span><button type="button" class="text-button" id="restore" hidden>Use sample</button><span id="drop-hint">Or drop a photo here</span></div>
       </section>
       <section class="kit panel" aria-labelledby="kit-title">
         <div class="kit-title"><h2 id="kit-title">Makeup kit</h2><svg class="ico"><use href="#kit"/></svg></div>
-        <fieldset class="look-section"><legend>Choose a look</legend>
+        <fieldset class="look-section" data-editor-control disabled><legend>Choose a look</legend>
           <div class="looks">
-            <label class="look"><input type="radio" name="look" value="classic" checked><span class="look-card"><span class="swatch classic"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Classic</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="pierrot"><span class="look-card"><span class="swatch pierrot"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Pierrot</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="rodeo"><span class="look-card"><span class="swatch rodeo"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Rodeo</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="harlequin"><span class="look-card"><span class="swatch harlequin"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Harlequin</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="bubblegum"><span class="look-card"><span class="swatch bubblegum"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Bubblegum</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="sunburst"><span class="look-card"><span class="swatch sunburst"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Sunburst</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="classic" checked><span class="look-card"><span class="swatch classic"><img src="assets/looks/classic.svg" width="220" height="160" alt=""></span><span class="look-name">Classic</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="pierrot"><span class="look-card"><span class="swatch pierrot"><img src="assets/looks/pierrot.svg" width="220" height="160" alt=""></span><span class="look-name">Pierrot</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="rodeo"><span class="look-card"><span class="swatch rodeo"><img src="assets/looks/rodeo.svg" width="220" height="160" alt=""></span><span class="look-name">Rodeo</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="harlequin"><span class="look-card"><span class="swatch harlequin"><img src="assets/looks/harlequin.svg" width="220" height="160" alt=""></span><span class="look-name">Harlequin</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="bubblegum"><span class="look-card"><span class="swatch bubblegum"><img src="assets/looks/bubblegum.svg" width="220" height="160" alt=""></span><span class="look-name">Bubblegum</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="sunburst"><span class="look-card"><span class="swatch sunburst"><img src="assets/looks/sunburst.svg" width="220" height="160" alt=""></span><span class="look-name">Sunburst</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
           </div>
         </fieldset>
-        <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value"></output></div>
-          <input type="range" id="amount" min="0" max="100" value="95">
+        <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value">95%</output></div>
+          <input type="range" id="amount" data-editor-control disabled min="0" max="100" value="95">
         </div>
-        <div class="placement-section"><button id="place" type="button" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
+        <div class="placement-section"><button id="place" data-editor-control disabled type="button" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
           <p id="placement-tip">Move the points or rotate the makeup.</p>
         </div>
-        <button id="save" type="button" class="button download"><svg class="ico"><use href="#download"/></svg>Download portrait</button>
+        <button id="save" data-editor-control disabled type="button" class="button download"><svg class="ico"><use href="#download"/></svg>Download portrait</button>
       </section>
     </div>
     <p class="notice" id="notice" role="status" aria-live="polite"></p>
-    <footer><span><svg class="ico"><use href="#lock"/></svg>Your photo stays on your device.</span></footer>
+    <footer class="booth-footer">
+      <span><svg class="ico" aria-hidden="true"><use href="#lock"/></svg>Your photo stays on your device.</span>
+      <div class="booth-share" role="group" aria-labelledby="share-heading">
+        <strong id="share-heading">Share the booth</strong>
+        <div class="share-actions">
+          <button id="share-native" type="button" hidden>
+            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share…
+          </button>
+          <button id="share-copy" type="button" hidden>
+            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></svg>Copy link
+          </button>
+          <a href="https://wa.me/?text=https%3A%2F%2Fclownbooth.com%2F" target="_blank" rel="noopener noreferrer" aria-label="Share the booth on WhatsApp">
+            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.8a9 9 0 0 1-13.3 7.9L3 21l1.3-4.6A9 9 0 1 1 21 11.8Z"/><path fill="currentColor" stroke="none" d="M8.1 6.8c-.5 0-1.4.8-1.4 2.1 0 2.9 4.3 7.5 7.9 7.5 1.4 0 2.3-.9 2.4-1.9 0-.2-.1-.4-.4-.5l-2.1-1c-.2-.1-.4-.1-.6.2l-.9 1c-1.6-.6-3-1.8-3.8-3.4l.8-.9c.2-.2.2-.5.1-.7l-1-2.1c-.1-.3-.4-.3-1-.3Z"/></svg>WhatsApp
+          </a>
+          <a href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fclownbooth.com%2F" target="_blank" rel="noopener noreferrer" aria-label="Share the booth on Facebook">
+            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.85c0-2.52 1.5-3.92 3.78-3.92 1.1 0 2.24.2 2.24.2v2.47H15.2c-1.24 0-1.63.77-1.63 1.57v1.89h2.78l-.44 2.91h-2.34V22c4.78-.76 8.43-4.92 8.43-9.94Z"/></svg>Facebook
+          </a>
+        </div>
+        <p id="share-status" role="status" aria-live="polite"></p>
+        <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
+      </div>
+    </footer>
   </main>
   <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Start with the sample or upload a portrait, then choose a look and a paint intensity.</p><p>Open <strong>Adjust placement</strong> to mark the eyes, nose, and mouth, or choose <strong>Skip to drag &amp; rotate</strong> to use the current points.</p><p>On the final screen, drag a point to move it, or focus it and nudge it with the arrow keys. Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
@@ -124,6 +190,5 @@
     </div>
     <div class="fit-bottom"><span id="fit-keys">Arrow keys to aim · Enter to place</span><button type="button" class="text-button" id="fit-replace" hidden>Place points again</button><div><button type="button" class="text-button" id="fit-back" disabled>Back</button><button type="button" class="button secondary small" id="fit-cancel">Cancel</button><button type="button" class="button primary small" id="fit-apply" hidden>Done</button></div></div>
   </div></dialog>
-  <noscript>This photo editor needs JavaScript to draw on your portrait.</noscript>
 </body>
 </html>

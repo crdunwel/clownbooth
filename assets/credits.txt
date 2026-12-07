@@ -1,4 +1,4 @@
-portrait.jpg
+portrait.jpg, portrait.webp, classic-print.webp, social-preview.jpg
 
 Buster Keaton, circa 1920. Photograph by Bain News Service.
 George Grantham Bain Collection, Library of Congress, ggbain.32451.
@@ -11,3 +11,7 @@ lists no known restrictions on photographs in the Bain Collection.
 https://www.loc.gov/collections/bain/about-this-collection/rights-and-access/
 
 The demo uses the restored scan, cropped to a square, resized, and toned.
+The framed print and social preview show this photograph with the editor's
+Classic makeup at 95% intensity.
+
+The mascot, style illustrations, and icons are original Clown Booth artwork.

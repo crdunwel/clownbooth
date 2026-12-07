@@ -1,17 +1,27 @@
 # Clown Booth
 
-Turn a portrait into a clown in your browser. Choose a look, adjust the paint intensity, and line up the makeup by moving or rotating it. Photos stay on your device. Save the result as a PNG.
+Turn a portrait into a clown in your browser. Choose a look, adjust the intensity, and move or rotate the makeup. Download the framed print as a PNG. Uploaded photos stay on your device.
 
 [Open Clown Booth](https://clownbooth.com/)
 
-## Run locally
+## Build
 
-Run `node build.mjs` using Node.js and open `dist/index.html` in a browser. The build bundles the editor and sample portrait into a portable HTML file using Node.js built-ins.
+Use Node.js 22 or later and npm. Run these commands from the repository directory.
 
-For development, serve the source directory with `python3 -m http.server 8000` and open `http://localhost:8000`.
+```sh
+npm ci
+npm run build
+```
+
+The build creates two editions.
+
+- `dist/` contains the static website. It includes the first-paint preview, separately cached sample portrait, and content-versioned JavaScript, CSS, and illustrations. Serve it with `python3 -m http.server 8000 --directory dist` and open [localhost:8000](http://localhost:8000).
+- `offline/clown-booth.html` is the portable editor. Open it directly from disk to use the sample, edit a local photo, and export a framed PNG without an internet connection.
+
+The build uses esbuild for minification. The browser runs the editor without package dependencies, a backend, or an AI service. To develop against the source, serve the repository with `python3 -m http.server 8000`.
 
 ## Deploy
 
-Each push to `main` runs the GitHub Actions workflow, builds the app, and publishes `dist/` to GitHub Pages. See [deployment runs](https://github.com/crdunwel/clownbooth/actions/workflows/pages.yml).
+Each push to `main` builds both editions. GitHub Pages publishes `dist/`. The same workflow makes the portable HTML available as the `clown-booth-offline` artifact. [Deployment runs](https://github.com/crdunwel/clownbooth/actions/workflows/pages.yml)
 
-The sample portrait is a photograph of Buster Keaton from the Library of Congress. See [photo credits](assets/credits.txt).
+The sample portrait shows Buster Keaton in a photograph from the Library of Congress. [Photo credits](assets/credits.txt)
