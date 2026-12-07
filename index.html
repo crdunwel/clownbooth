@@ -15,6 +15,7 @@
   <meta property="og:description" content="Give a perfectly respectable portrait a red nose, Pierrot tears, or Harlequin diamonds. Try six free clown looks and take home a framed print.">
   <meta property="og:url" content="https://clownbooth.com/">
   <meta property="og:image" content="https://clownbooth.com/assets/social-preview.jpg">
+  <meta property="og:image:secure_url" content="https://clownbooth.com/assets/social-preview.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -124,33 +125,41 @@
         <div class="placement-section"><button id="place" data-editor-control disabled type="button" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
           <p id="placement-tip">Move the points or rotate the makeup.</p>
         </div>
-        <button id="save" data-editor-control disabled type="button" class="button download"><svg class="ico"><use href="#download"/></svg>Download portrait</button>
+        <div class="kit-actions">
+          <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
+          <button id="save" data-editor-control disabled type="button" class="button download"><svg class="ico" aria-hidden="true"><use href="#download"/></svg>Download image</button>
+        </div>
       </section>
     </div>
     <p class="notice" id="notice" role="status" aria-live="polite"></p>
-    <footer class="booth-footer">
-      <span><svg class="ico" aria-hidden="true"><use href="#lock"/></svg>Your photo stays on your device.</span>
-      <div class="booth-share" role="group" aria-labelledby="share-heading">
-        <strong id="share-heading">Share the booth</strong>
-        <div class="share-actions">
-          <button id="share-native" type="button" hidden>
-            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share…
-          </button>
-          <button id="share-copy" type="button" hidden>
-            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></svg>Copy link
-          </button>
-          <a href="https://wa.me/?text=https%3A%2F%2Fclownbooth.com%2F" target="_blank" rel="noopener noreferrer" aria-label="Share the booth on WhatsApp">
-            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.8a9 9 0 0 1-13.3 7.9L3 21l1.3-4.6A9 9 0 1 1 21 11.8Z"/><path fill="currentColor" stroke="none" d="M8.1 6.8c-.5 0-1.4.8-1.4 2.1 0 2.9 4.3 7.5 7.9 7.5 1.4 0 2.3-.9 2.4-1.9 0-.2-.1-.4-.4-.5l-2.1-1c-.2-.1-.4-.1-.6.2l-.9 1c-1.6-.6-3-1.8-3.8-3.4l.8-.9c.2-.2.2-.5.1-.7l-1-2.1c-.1-.3-.4-.3-1-.3Z"/></svg>WhatsApp
-          </a>
-          <a href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fclownbooth.com%2F" target="_blank" rel="noopener noreferrer" aria-label="Share the booth on Facebook">
-            <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.85c0-2.52 1.5-3.92 3.78-3.92 1.1 0 2.24.2 2.24.2v2.47H15.2c-1.24 0-1.63.77-1.63 1.57v1.89h2.78l-.44 2.91h-2.34V22c4.78-.76 8.43-4.92 8.43-9.94Z"/></svg>Facebook
-          </a>
-        </div>
-        <p id="share-status" role="status" aria-live="polite"></p>
-        <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
-      </div>
-    </footer>
+    <footer><span><svg class="ico" aria-hidden="true"><use href="#lock"/></svg>Your photo stays on your device.</span></footer>
   </main>
+  <dialog id="share-dialog" aria-labelledby="share-heading" aria-describedby="share-hint">
+    <div class="share-inner">
+      <div class="share-heading-row">
+        <h2 id="share-heading">Share Clown Booth</h2>
+        <button type="button" id="share-close" aria-label="Close sharing options"><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12m0-12L6 18"/></svg></button>
+      </div>
+      <template id="share-preview"><img class="share-preview" src="assets/social-preview.jpg" width="1200" height="630" alt="Clown Booth website preview featuring Buster Keaton in clown makeup"></template>
+      <p id="share-hint">Copy the website link and paste it into Discord or Messenger.</p>
+      <div class="share-actions">
+        <button id="share-copy" type="button" autofocus>
+          <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></svg>Copy link
+        </button>
+        <a href="https://wa.me/?text=https%3A%2F%2Fclownbooth.com%2F" target="_blank" rel="noopener noreferrer" aria-label="Share the booth on WhatsApp">
+          <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.8a9 9 0 0 1-13.3 7.9L3 21l1.3-4.6A9 9 0 1 1 21 11.8Z"/><path fill="currentColor" stroke="none" d="M8.1 6.8c-.5 0-1.4.8-1.4 2.1 0 2.9 4.3 7.5 7.9 7.5 1.4 0 2.3-.9 2.4-1.9 0-.2-.1-.4-.4-.5l-2.1-1c-.2-.1-.4-.1-.6.2l-.9 1c-1.6-.6-3-1.8-3.8-3.4l.8-.9c.2-.2.2-.5.1-.7l-1-2.1c-.1-.3-.4-.3-1-.3Z"/></svg>WhatsApp
+        </a>
+        <a href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fclownbooth.com%2F" target="_blank" rel="noopener noreferrer" aria-label="Share the booth on Facebook">
+          <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.85c0-2.52 1.5-3.92 3.78-3.92 1.1 0 2.24.2 2.24.2v2.47H15.2c-1.24 0-1.63.77-1.63 1.57v1.89h2.78l-.44 2.91h-2.34V22c4.78-.76 8.43-4.92 8.43-9.94Z"/></svg>Facebook
+        </a>
+        <button id="share-native" type="button" hidden>
+          <svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>More sharing options…
+        </button>
+      </div>
+      <p id="share-status" role="status" aria-live="polite"></p>
+      <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
+    </div>
+  </dialog>
   <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Start with the sample or upload a portrait, then choose a look and a paint intensity.</p><p>Open <strong>Adjust placement</strong> to mark the eyes, nose, and mouth, or choose <strong>Skip to drag &amp; rotate</strong> to use the current points.</p><p>On the final screen, drag a point to move it, or focus it and nudge it with the arrow keys. Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span></div>

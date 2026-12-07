@@ -56,12 +56,13 @@ function mapImages(html, rewrite) {
   });
 }
 
+const socialImage = 'assets/social-preview.jpg';
 const paths = new Set();
 mapImages(source, path => { paths.add(path); return path; });
 const images = new Map(await Promise.all([...paths].map(async path => {
   const bytes = await read(path);
-  // Standard icon paths also work for browsers that discover them by name.
-  const url = path.startsWith('assets/') ? versioned(path, bytes) : path;
+  // Icons and the shared link card have public addresses outside the editor.
+  const url = path.startsWith('assets/') && path !== socialImage ? versioned(path, bytes) : path;
   webFiles.set(url, bytes);
   return [path, { url, data: 'data:' + imageTypes[extname(path)] + ';base64,' + bytes.toString('base64') }];
 })));
@@ -72,8 +73,8 @@ web = putBundle(web, scriptTags, '<script defer src="' + jsPath + '"></script>')
 webFiles.set('index.html', web);
 
 const icons = (await readdir(root)).filter(name => /^(?:favicon|apple-touch-icon)[\w-]*\.(?:ico|png|svg)$/.test(name));
-const publicPaths = ['robots.txt', 'sitemap.xml', 'assets/social-preview.jpg', 'assets/credits.txt', ...icons];
-await Promise.all(publicPaths.map(async path => webFiles.set(path, await read(path))));
+const publicPaths = ['robots.txt', 'sitemap.xml', socialImage, 'assets/credits.txt', ...icons];
+await Promise.all(publicPaths.filter(path => !webFiles.has(path)).map(async path => webFiles.set(path, await read(path))));
 
 // Inline all runtime resources in the portable edition. Preloads are useful
 // over HTTP but would duplicate the embedded image data inside this file.

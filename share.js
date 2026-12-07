@@ -1,20 +1,34 @@
 (() => {
   'use strict';
 
+  const dialog = document.getElementById('share-dialog');
+  const open = document.getElementById('share-open');
   const link = document.getElementById('share-url');
   const copy = document.getElementById('share-copy');
   const native = document.getElementById('share-native');
   const status = document.getElementById('share-status');
   const website = { title: 'Clown Booth', url: link.value };
 
+  open.disabled = false;
+  open.addEventListener('click', () => {
+    const preview = document.getElementById('share-preview');
+    if (preview) preview.replaceWith(preview.content);
+    link.hidden = true;
+    status.textContent = '';
+    dialog.showModal();
+    copy.focus({ preventScroll: true });
+  });
+  document.getElementById('share-close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => open.focus({ preventScroll: true }));
+
   function selectLink(message) {
+    if (!dialog.open) return;
     link.hidden = false;
     link.focus();
     link.select();
     status.textContent = message;
   }
 
-  copy.hidden = false;
   copy.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(website.url);
