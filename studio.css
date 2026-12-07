@@ -182,6 +182,7 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 #fit-keys { font-size: .76rem; color: var(--muted); }
 .fit-bottom > div { display: flex; gap: 14px; }
 .fit-bottom button { min-height: 40px; }
+#fit-cancel { white-space: nowrap; }
 #fitting.refining { width: 700px; }
 .refining #drag-instructions {
   margin: 8px 0 15px;
@@ -191,6 +192,8 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   line-height: 1.45;
 }
 @media (max-width: 650px), (max-height: 520px), (pointer: coarse) {
+  #fit-keys { display: none; }
+  #fitting:not(.refining) .fit-bottom { justify-content: flex-end; }
   .refining .keyboard-tip {
     position: absolute;
     width: 1px;
@@ -344,16 +347,6 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   #fit-progress { margin: 9px 0 12px; }
   #fit-surface { width: min(100%, calc(min(40dvh, 340px) * var(--fit-aspect, 1))); }
   .fit-bottom { margin-top: 10px; }
-}
-@media (max-width: 550px) {
-  #fit-cancel { white-space: nowrap; }
-}
-@media (max-width: 550px) and (pointer: coarse) {
-  /* Keyboard instructions remain available to assistive technology. */
-  #fitting:not(.refining):not(:has(#fit-surface:focus-visible)) #fit-keys {
-    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-  }
-  #fitting:not(.refining) .fit-bottom { justify-content: flex-end; }
 }
 @media (prefers-reduced-motion: reduce) {
   .fit-pointer svg, .fit-ripple { animation: none; }
