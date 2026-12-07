@@ -1,6 +1,6 @@
 # Clown Booth
 
-Turn a portrait into a clown in your browser. Choose a look, adjust the intensity, and move or rotate the makeup. Download the framed print as a PNG. Uploaded photos stay on your device.
+Turn a portrait into a clown in your browser. Choose a look to open the placement guide. Zoom in to mark the eyes, nose, and mouth, then drag the points or rotate the makeup. You can switch looks with the same placement and download the framed print as a PNG. Uploaded photos stay on your device.
 
 [Open Clown Booth](https://clownbooth.com/)
 

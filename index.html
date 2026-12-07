@@ -56,6 +56,7 @@
   <script defer src="paint.js"></script>
   <script defer src="photo.js"></script>
   <script defer src="drag-points.js"></script>
+  <script defer src="fit-zoom.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="share.js"></script>
 </head>
@@ -85,7 +86,8 @@
       <p>Turn a perfectly respectable portrait into a clown with six free makeup filters.</p></div>
       <div class="upload-group">
         <button type="button" class="button primary" id="upload-photo" data-editor-control disabled><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
-        <span>JPG, PNG or WebP</span>
+        <span id="file-types">JPG, PNG or WebP</span>
+        <a id="choose-next" href="#look-cards" hidden>Photo ready · Choose a look</a>
         <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
       </div>
     </section>
@@ -109,21 +111,26 @@
       </section>
       <section class="kit panel" aria-labelledby="kit-title">
         <div class="kit-title"><h2 id="kit-title">Makeup kit</h2><svg class="ico"><use href="#kit"/></svg></div>
-        <fieldset class="look-section" data-editor-control disabled><legend>Choose a look</legend>
-          <div class="looks">
-            <label class="look"><input type="radio" name="look" value="classic" checked><span class="look-card"><span class="swatch classic"><img src="assets/looks/classic.svg" width="220" height="160" alt=""></span><span class="look-name">Classic</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="pierrot"><span class="look-card"><span class="swatch pierrot"><img src="assets/looks/pierrot.svg" width="220" height="160" alt=""></span><span class="look-name">Pierrot</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="rodeo"><span class="look-card"><span class="swatch rodeo"><img src="assets/looks/rodeo.svg" width="220" height="160" alt=""></span><span class="look-name">Rodeo</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="harlequin"><span class="look-card"><span class="swatch harlequin"><img src="assets/looks/harlequin.svg" width="220" height="160" alt=""></span><span class="look-name">Harlequin</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="bubblegum"><span class="look-card"><span class="swatch bubblegum"><img src="assets/looks/bubblegum.svg" width="220" height="160" alt=""></span><span class="look-name">Bubblegum</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
-            <label class="look"><input type="radio" name="look" value="sunburst"><span class="look-card"><span class="swatch sunburst"><img src="assets/looks/sunburst.svg" width="220" height="160" alt=""></span><span class="look-name">Sunburst</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+        <fieldset class="look-section" data-editor-control disabled><legend id="look-legend">Choose a look</legend>
+          <p id="look-intro">Pick a look to open the placement guide.</p>
+          <div class="looks" id="look-cards" role="group" aria-labelledby="look-legend" aria-describedby="look-intro">
+            <button type="button" class="look" data-look="classic" aria-pressed="true"><span class="look-card"><span class="swatch classic"><img src="assets/looks/classic.svg" width="220" height="160" alt=""></span><span class="look-name">Classic</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="pierrot" aria-pressed="false"><span class="look-card"><span class="swatch pierrot"><img src="assets/looks/pierrot.svg" width="220" height="160" alt=""></span><span class="look-name">Pierrot</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="rodeo" aria-pressed="false"><span class="look-card"><span class="swatch rodeo"><img src="assets/looks/rodeo.svg" width="220" height="160" alt=""></span><span class="look-name">Rodeo</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="harlequin" aria-pressed="false"><span class="look-card"><span class="swatch harlequin"><img src="assets/looks/harlequin.svg" width="220" height="160" alt=""></span><span class="look-name">Harlequin</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="bubblegum" aria-pressed="false"><span class="look-card"><span class="swatch bubblegum"><img src="assets/looks/bubblegum.svg" width="220" height="160" alt=""></span><span class="look-name">Bubblegum</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="sunburst" aria-pressed="false"><span class="look-card"><span class="swatch sunburst"><img src="assets/looks/sunburst.svg" width="220" height="160" alt=""></span><span class="look-name">Sunburst</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+          </div>
+          <div class="compact-look" id="compact-look" hidden>
+            <span id="look-thumbnail" aria-hidden="true"></span>
+            <select id="look-picker" aria-labelledby="look-legend"></select>
           </div>
         </fieldset>
         <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value">95%</output></div>
           <input type="range" id="amount" data-editor-control disabled min="0" max="100" value="95">
         </div>
-        <div class="placement-section"><button id="place" data-editor-control disabled type="button" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
-          <p id="placement-tip">Move the points or rotate the makeup.</p>
+        <div class="placement-section"><button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
+          <p id="placement-tip" role="status" aria-live="polite">Move the points or rotate the makeup.</p>
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
@@ -160,7 +167,7 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Start with the sample or upload a portrait, then choose a look and a paint intensity.</p><p>Open <strong>Adjust placement</strong> to mark the eyes, nose, and mouth, or choose <strong>Skip to drag &amp; rotate</strong> to use the current points.</p><p>On the final screen, drag a point to move it, or focus it and nudge it with the arrow keys. Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Start with the sample or upload a portrait. Pick a look to open the placement guide. You can change looks or paint intensity later and keep the same fit.</p><p>Open <strong>Adjust placement</strong> to mark the eyes, nose, and mouth, or choose <strong>Skip to drag &amp; rotate</strong> to use the current points.</p><p>On the final screen, drag a point to move it, or focus it and nudge it with the arrow keys. Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span></div>
     <p id="drag-instructions" hidden>Drag a point to move it. Click or tap elsewhere on the photo to rotate right.<span class="keyboard-tip"> Use the arrow keys to nudge a focused point.</span></p>
@@ -185,7 +192,19 @@
         </div>
       </aside>
       <section class="fit-target" aria-labelledby="fit-target-label"><h3 class="fit-pane-label" id="fit-target-label">Your photo</h3>
-        <div id="fit-mat"><div id="fit-surface" tabindex="0" role="button" aria-label="Place the left eye on your photo" aria-describedby="fit-prompt fit-keys"><canvas id="fit-photo" aria-hidden="true"></canvas><div id="fit-marks" aria-hidden="true"></div><div id="fit-handles" hidden></div></div></div>
+        <div id="fit-mat"><div id="fit-surface" tabindex="0" role="button" aria-label="Place the left eye on your photo" aria-describedby="fit-prompt fit-keys">
+          <div id="fit-content"><canvas id="fit-photo" aria-hidden="true"></canvas><div id="fit-marks" aria-hidden="true"></div><div id="fit-handles" hidden></div></div>
+        </div></div>
+        <div class="fit-view-tools">
+          <div id="zoom-controls" role="group" aria-label="Photo zoom" aria-describedby="zoom-help zoom-keys">
+            <button id="zoom-out" type="button" aria-label="Zoom out" disabled>−</button>
+            <output id="zoom-value" aria-label="Photo zoom level" aria-live="off">100%</output>
+            <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+            <button id="zoom-reset" type="button" aria-label="Reset photo zoom and pan" disabled>Reset view</button>
+          </div>
+          <span id="zoom-help">Pinch to zoom. Drag to pan when zoomed.</span>
+          <span id="zoom-keys" class="zoom-sr">Use arrow keys on a zoom control to pan.</span>
+        </div>
       </section>
     </div>
     <div id="fit-rotation" role="group" aria-labelledby="rotation-label" aria-describedby="rotation-help" hidden>

@@ -111,6 +111,7 @@
       const start = imagePosition(event);
       drag = {
         id: event.pointerId, button, feature,
+        origin: points[feature],
         dx: points[feature].x - start.x, dy: points[feature].y - start.y,
       };
       button.focus({ preventScroll: true });
@@ -153,6 +154,13 @@
       move(feature, points[feature].x + dx * step, points[feature].y + dy * step);
     });
 
-    return { show, hide };
+    function cancelDrag() {
+      if (!drag) return;
+      const { feature, origin } = drag;
+      release();
+      move(feature, origin.x, origin.y);
+    }
+
+    return { show, hide, cancelDrag };
   };
 })();
