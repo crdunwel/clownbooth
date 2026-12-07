@@ -1,0 +1,253 @@
+(() => {
+  'use strict';
+
+  // All paint shapes are measured in eye-to-eye distances.
+  const shapes = {
+    eyePeak: new Path2D('M -.215 -.092 Q -.09 -.15 -.016 -.49 Q -.002 -.552 .014 -.49 Q .077 -.215 .206 -.104 Q .232 -.075 .193 -.087 Q 0 -.156 -.188 -.074 Q -.233 -.053 -.215 -.092 Z'),
+    underEye: new Path2D('M -.182 .087 Q -.01 .147 .168 .079 Q .186 .077 .164 .098 Q .057 .17 .011 .346 Q -.004 .38 -.016 .341 Q -.061 .183 -.177 .106 Q -.2 .083 -.182 .087 Z'),
+    brow: new Path2D('M -.224 -.278 Q -.084 -.474 .085 -.39 Q .159 -.35 .184 -.3 Q .175 -.287 .141 -.314 Q -.017 -.447 -.172 -.285 Q -.225 -.23 -.224 -.278 Z'),
+    tear: new Path2D('M 0 0 C -.009 .054 -.07 .128 -.068 .176 C -.064 .263 .077 .263 .068 .17 C .06 .123 .021 .065 0 0 Z'),
+    upperSmile: new Path2D('M -.582 -.181 C -.516 -.159 -.482 -.053 -.348 -.022 C -.22 .005 -.142 -.112 -.044 -.074 Q 0 -.046 .045 -.074 C .147 -.111 .223 .004 .35 -.023 C .468 -.046 .522 -.151 .58 -.182 C .542 -.072 .487 .038 .352 .044 C .213 .048 .137 -.035 .047 -.014 Q 0 .006 -.044 -.014 C -.142 -.037 -.218 .049 -.351 .044 C -.48 .045 -.552 -.07 -.582 -.181 Z'),
+    lowerSmile: new Path2D('M -.353 .033 C -.218 .063 -.156 .086 0 .089 C .159 .086 .237 .056 .35 .035 C .259 .10 .166 .166 .003 .168 C -.161 .166 -.265 .108 -.353 .033 Z'),
+    budUpper: new Path2D('M -.24 -.004 Q -.18 -.017 -.137 -.094 Q -.062 -.219 .003 -.102 Q .073 -.22 .143 -.086 Q .178 -.021 .237 -.004 Q .116 -.035 .044 -.02 Q 0 -.005 -.046 -.02 Q -.143 -.034 -.24 -.004 Z'),
+    budLower: new Path2D('M -.184 .033 Q .003 .109 .184 .032 Q .104 .16 .006 .202 Q -.093 .164 -.184 .033 Z'),
+    star: new Path2D('M 0 -.28 L .064 -.078 .271 -.076 .106 .047 .164 .244 0 .128 -.164 .244 -.106 .047 -.271 -.076 -.064 -.078 Z'),
+    maskTop: new Path2D('M -.34 0 L -.065 -.59 .388 -.035 Q .014 -.238 -.34 0 Z'),
+    maskBottom: new Path2D('M -.34 0 Q .01 .208 .388 -.035 L .095 .497 Z'),
+    maskFacet: new Path2D('M -.065 -.59 L .388 -.035 Q .177 -.157 .042 -.132 Z'),
+    lozenge: new Path2D('M 0 -.085 L .055 0 0 .085 -.055 0 Z'),
+    heart: new Path2D('M 0 .175 C -.039 .117 -.204 .042 -.204 -.059 C -.204 -.163 -.057 -.207 0 -.084 C .07 -.208 .205 -.152 .199 -.052 C .194 .034 .065 .13 0 .175 Z'),
+    scallopTop: new Path2D('M -.28 -.048 C -.395 -.19 -.298 -.327 -.202 -.288 C -.247 -.478 -.069 -.532 .003 -.398 C .077 -.588 .26 -.523 .252 -.374 C .435 -.442 .472 -.232 .333 -.175 Q .298 -.113 .286 -.05 Q .082 -.204 -.116 -.123 Q -.224 -.09 -.28 -.048 Z'),
+    scallopBottom: new Path2D('M -.215 .08 Q .046 .179 .284 .05 C .378 .14 .305 .257 .218 .218 C .203 .356 .074 .337 .035 .251 C -.068 .357 -.189 .25 -.146 .176 Q -.224 .174 -.215 .08 Z'),
+    petal: new Path2D('M -.045 .003 C -.052 -.084 -.107 -.187 -.055 -.26 C -.027 -.309 .009 -.333 .038 -.297 C .155 -.161 .059 -.087 .042 .008 Q 0 -.009 -.045 .003 Z'),
+    petalVein: new Path2D('M -.012 -.047 Q -.018 -.167 .012 -.22 Q .016 -.131 .013 -.056 Z')
+  };
+
+  function pigment(ctx, path, color) {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.globalAlpha *= 0.82;
+    ctx.fill(path);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha *= 0.4;
+    ctx.fill(path);
+    ctx.restore();
+  }
+
+  function wash(ctx, x, y, radiusX, radiusY, stops) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(radiusX, radiusY);
+    const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    for (const [position, color] of stops) gradient.addColorStop(position, color);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
+  }
+
+  function dab(ctx, x, y, radius, color) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function cheeks(ctx, nose, mouth, style) {
+    const rose = [[0, 'rgba(211,39,55,.75)'], [.55, 'rgba(223,54,70,.45)'], [1, 'rgba(218,46,62,0)']];
+    const ochre = [[0, 'rgba(209,91,31,.68)'], [.55, 'rgba(225,119,53,.45)'], [1, 'rgba(225,119,53,0)']];
+    const golden = [[0, 'rgba(249,129,39,.76)'], [.55, 'rgba(247,145,38,.56)'], [1, 'rgba(255,154,52,0)']];
+    for (const side of [-1, 1]) {
+      const x = (side * 0.5 + (nose.x + mouth.x) * 0.25) * 1.04;
+      const y = nose.y * 0.62 + mouth.y * 0.25;
+      if (style === 'harlequin') {
+        ctx.save();
+        ctx.translate(x + side * 0.052, y);
+        pigment(ctx, shapes.lozenge, side < 0 ? '#98263e' : '#39263c');
+        ctx.translate(0.078 * side, 0.087);
+        ctx.scale(0.65, 0.65);
+        pigment(ctx, shapes.lozenge, side < 0 ? '#39263c' : '#98263e');
+        ctx.restore();
+        continue;
+      }
+      if (style === 'bubblegum') {
+        ctx.save();
+        ctx.translate(x + side * 0.04, y);
+        ctx.rotate(side * 0.23);
+        pigment(ctx, shapes.heart, '#f24d8c');
+        dab(ctx, -0.095, -0.071, 0.023, '#ffd7df');
+        ctx.restore();
+        continue;
+      }
+      const tone = style === 'sunburst' ? golden : style === 'rodeo' ? ochre : rose;
+      wash(ctx, x, y, 0.255, 0.195, tone);
+      if (style === 'sunburst') {
+        dab(ctx, x - side * 0.089, y + 0.003, 0.025, '#f5cd65');
+        dab(ctx, x + side * 0.019, y - 0.042, 0.030, '#f5cd65');
+        dab(ctx, x + side * 0.089, y + 0.042, 0.020, '#bb552a');
+      }
+      if (style === 'rodeo') {
+        dab(ctx, x - side * 0.063, y + 0.002, 0.020, '#97351e');
+        dab(ctx, x + side * 0.007, y - 0.046, 0.017, '#97351e');
+        dab(ctx, x + side * 0.064, y + 0.014, 0.018, '#97351e');
+      }
+    }
+  }
+
+  function harlequinEye(ctx, side) {
+    const ruby = side > 0;
+    if (ruby) {
+      ctx.scale(0.95, 0.69);
+      ctx.transform(1, 0, -0.28, 1, 0, 0);
+    }
+    pigment(ctx, shapes.maskTop, ruby ? '#bb294e' : '#39213e');
+    pigment(ctx, shapes.maskBottom, ruby ? '#862037' : '#57284f');
+    pigment(ctx, shapes.maskFacet, ruby ? '#ef6074' : '#7d466e');
+    ctx.translate(-0.071, -0.675);
+    ctx.scale(0.65, 0.65);
+    pigment(ctx, shapes.lozenge, ruby ? '#4e2642' : '#be3657');
+  }
+
+  function bubblegumEye(ctx, side) {
+    const pink = '#ff83b8';
+    const blue = '#6dceeb';
+    pigment(ctx, shapes.scallopTop, side < 0 ? pink : blue);
+    pigment(ctx, shapes.scallopBottom, side < 0 ? blue : pink);
+    dab(ctx, 0.12, -0.403, 0.039, '#fff4dc');
+    dab(ctx, 0.215, -0.31, 0.022, '#fff4dc');
+    dab(ctx, 0.35, -0.51, 0.045, side < 0 ? blue : pink);
+  }
+
+  function sunburstEye(ctx) {
+    // Each petal starts on an ellipse around the open eye.
+    for (let i = 0; i < 10; i++) {
+      const angle = i * Math.PI / 5;
+      const vertical = Math.cos(angle);
+      ctx.save();
+      ctx.translate(Math.sin(angle) * 0.245, -vertical * 0.115);
+      ctx.rotate(angle);
+      const length = 0.53 + Math.abs(vertical) * (vertical > 0 ? 0.76 : 0.41);
+      ctx.scale(0.92, length);
+      pigment(ctx, shapes.petal, i % 2 ? '#f89a25' : '#ffca36');
+      pigment(ctx, shapes.petalVein, '#d76c22');
+      ctx.restore();
+    }
+  }
+
+  function paintEye(ctx, x, side, style) {
+    ctx.save();
+    ctx.translate(x, 0);
+    ctx.scale(side, 1);
+    if (style === 'classic') {
+      pigment(ctx, shapes.eyePeak, '#087e93');
+      pigment(ctx, shapes.underEye, '#178ea1');
+    } else if (style === 'pierrot') {
+      pigment(ctx, shapes.brow, '#231e24');
+      if (side === 1) {
+        ctx.translate(0.065, 0.112);
+        ctx.rotate(-0.08);
+        pigment(ctx, shapes.tear, '#262330');
+        dab(ctx, -0.023, 0.171, 0.012, 'rgba(255,248,232,.75)');
+      }
+    } else if (style === 'harlequin') {
+      harlequinEye(ctx, side);
+    } else if (style === 'bubblegum') {
+      bubblegumEye(ctx, side);
+    } else if (style === 'sunburst') {
+      sunburstEye(ctx);
+    } else {
+      // Set the stars above the lash line so the eye remains visible.
+      ctx.translate(0.04, -0.265);
+      ctx.rotate(0.12);
+      pigment(ctx, shapes.star, '#b43a28');
+      ctx.scale(0.63, 0.63);
+      pigment(ctx, shapes.star, '#f5b947');
+    }
+    ctx.restore();
+  }
+
+  function paintNose(ctx, nose, style) {
+    ctx.save();
+    ctx.translate(nose.x, nose.y);
+    const noses = {
+      pierrot: [0.113, 0.086, '#67616a', '#353039', '#27232c', '#29232a'],
+      harlequin: [0.135, 0.104, '#be6282', '#8b204b', '#5e193a', '#3d1634'],
+      bubblegum: [0.219, 0.181, '#ffc8e4', '#fa73ae', '#ed4286', '#be2b63'],
+      sunburst: [0.211, 0.166, '#ffc477', '#ff8c38', '#e25b25', '#b64125']
+    };
+    const [rx, ry, highlight, middle, shadow, edge] = noses[style] || [0.202, 0.173, '#ff7761', '#ed3d39', '#cc2534', '#a51d32'];
+    ctx.scale(rx, ry);
+    const gradient = ctx.createRadialGradient(-0.25, -0.35, 0.02, -0.02, -0.07, 1.11);
+    gradient.addColorStop(0, highlight);
+    gradient.addColorStop(0.45, middle);
+    gradient.addColorStop(0.85, shadow);
+    gradient.addColorStop(1, edge);
+    ctx.fillStyle = gradient;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(-0.318, -0.414, 0.213, 0.102, -0.50, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,246,225,.67)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function paintMouth(ctx, mouth, style) {
+    ctx.save();
+    ctx.translate(mouth.x, mouth.y);
+    if (style === 'pierrot' || style === 'harlequin') {
+      const color = style === 'harlequin' ? '#a51f4c' : '#512f42';
+      if (style === 'harlequin') ctx.scale(1.12, 1.05);
+      pigment(ctx, shapes.budUpper, color);
+      pigment(ctx, shapes.budLower, color);
+    } else {
+      const colors = { rodeo: '#a93527', bubblegum: '#de4685', sunburst: '#cb4925' };
+      const color = colors[style] || '#d02443';
+      if (style === 'rodeo') ctx.scale(0.88, 0.84);
+      if (style === 'bubblegum') ctx.scale(0.86, 1.05);
+      if (style === 'sunburst') ctx.scale(1.07, 0.94);
+      pigment(ctx, shapes.upperSmile, color);
+      pigment(ctx, shapes.lowerSmile, color);
+      if (style === 'sunburst') {
+        dab(ctx, -0.567, -0.161, 0.043, '#e88a24');
+        dab(ctx, 0.567, -0.161, 0.043, '#e88a24');
+      }
+    }
+    ctx.restore();
+  }
+
+  function draw(ctx, anchors, style = 'classic', intensity = 1) {
+    if (!anchors || !Number.isFinite(intensity) || intensity <= 0) return;
+    const { leftEye, rightEye, nose, mouth } = anchors;
+    if (![leftEye, rightEye, nose, mouth].every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return;
+    const dx = rightEye.x - leftEye.x;
+    const dy = rightEye.y - leftEye.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance < 0.001) return;
+    const center = { x: (leftEye.x + rightEye.x) / 2, y: (leftEye.y + rightEye.y) / 2 };
+    const cos = dx / distance;
+    const sin = dy / distance;
+    function toFace(point) {
+      const x = point.x - center.x;
+      const y = point.y - center.y;
+      return { x: (x * cos + y * sin) / distance, y: (y * cos - x * sin) / distance };
+    }
+    const localNose = toFace(nose);
+    const localMouth = toFace(mouth);
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.transform(dx, dy, -dy, dx, 0, 0);
+    ctx.globalAlpha *= Math.min(intensity, 1);
+    const base = style === 'pierrot' ? 'rgba(255,248,231,.36)' : 'rgba(255,247,228,.12)';
+    wash(ctx, localNose.x * 0.55, localMouth.y * 0.29, 0.97, Math.max(0.95, localMouth.y + 0.50),
+      [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
+    if (style !== 'pierrot') cheeks(ctx, localNose, localMouth, style);
+    paintEye(ctx, -0.5, -1, style);
+    paintEye(ctx, 0.5, 1, style);
+    paintMouth(ctx, localMouth, style);
+    paintNose(ctx, localNose, style);
+    ctx.restore();
+  }
+
+  window.ClownPaint = { draw };
+})();

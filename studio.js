@@ -1,0 +1,436 @@
+(() => {
+  'use strict';
+
+  const el = id => document.getElementById(id);
+  const photo = el('photo');
+  const print = el('print');
+  const fonts = getComputedStyle(document.documentElement);
+  const printSerif = fonts.getPropertyValue('--serif').trim();
+  const printSans = fonts.getPropertyValue('--sans').trim();
+  const fitDialog = el('fitting');
+  const guide = el('guide');
+  const featureNames = ['leftEye', 'rightEye', 'nose', 'mouth'];
+  const fitSteps = [
+    ['Left eye', 'Tap the pupil on the left side of your photo.'],
+    ['Right eye', 'Tap the pupil on the right side of your photo.'],
+    ['Nose tip', 'Tap the very tip of the nose on your photo.'],
+    ['Mouth center', 'Tap the middle of the lips. Then drag any point to fine-tune the makeup.'],
+  ];
+  const exampleCrop = { x: 175, y: 230, size: 540 };
+  const styles = {
+    classic: 'The Classic', pierrot: 'Pierrot', rodeo: 'Rodeo',
+    harlequin: 'Harlequin', bubblegum: 'Bubblegum', sunburst: 'Sunburst'
+  };
+  const sampleFit = { leftEye: { x: 336, y: 425 }, rightEye: { x: 548, y: 422 }, nose: { x: 421, y: 554 }, mouth: { x: 444, y: 666 } };
+  const sample = new Image();
+  sample.src = document.querySelector('meta[name="sample-portrait"]').content;
+  let current = null;
+  let look = 'classic';
+  let after = true;
+  let loadId = 0;
+  let paintFrame = 0;
+  let selectedPoints = [];
+  let cursor = null;
+  let showCursor = false;
+  let draftAnchors = null;
+  let draftRotation = 0;
+  let fitFrame = 0;
+  const fitPhoto = el('fit-photo');
+
+  // Store landmarks at zero rotation. Turning the makeup always starts from
+  // these points, so a full turn restores them without accumulating drift.
+  function turnPoint(point, pivot, degrees) {
+    if (!degrees || point === pivot) return point;
+    const radians = degrees * Math.PI / 180;
+    const cos = Math.cos(radians), sin = Math.sin(radians);
+    const dx = point.x - pivot.x, dy = point.y - pivot.y;
+    return { x: pivot.x + dx * cos - dy * sin, y: pivot.y + dx * sin + dy * cos };
+  }
+
+  function turnAnchors(anchors, degrees) {
+    if (!degrees) return anchors;
+    return Object.fromEntries(featureNames.map(name =>
+      [name, turnPoint(anchors[name], anchors.nose, degrees)]));
+  }
+
+  function renderPortrait(canvas, anchors) {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.scale(canvas.width / photo.width, canvas.height / photo.height);
+    ctx.drawImage(current.source, 0, 0, photo.width, photo.height);
+    if (anchors) window.ClownPaint.draw(ctx, anchors, look, el('amount').valueAsNumber / 100);
+    ctx.restore();
+  }
+
+  function framePrint(label) {
+    // Keep ordinary photos at their working resolution. A small raster gets
+    // a larger print for legible type, and a very thin one gets wider paper.
+    const scale = Math.max(1, 600 / Math.max(photo.width, photo.height));
+    const imageWidth = Math.round(photo.width * scale);
+    const imageHeight = Math.round(photo.height * scale);
+    const paperWidth = Math.max(imageWidth, Math.round(imageHeight * 0.60));
+    const edge = Math.round(paperWidth * 0.035);
+    const width = paperWidth + 2 * edge;
+    const photoBottom = edge + imageHeight;
+    const height = photoBottom + Math.round(paperWidth * 0.18);
+    if (print.width !== width) print.width = width;
+    if (print.height !== height) print.height = height;
+
+    const ctx = print.getContext('2d');
+    ctx.fillStyle = '#fff9e9';
+    ctx.fillRect(0, 0, width, height);
+    ctx.imageSmoothingEnabled = scale === 1 || Math.min(photo.width, photo.height) > 32;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(photo, Math.floor((width - imageWidth) / 2), edge, imageWidth, imageHeight);
+
+    const center = width / 2;
+    const titleY = photoBottom + paperWidth * 0.061;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#292922';
+    ctx.font = 'italic 600 ' + Math.round(paperWidth * 0.071) + 'px ' + printSerif;
+    ctx.fillText(label, center, titleY);
+    const textEdge = ctx.measureText(label).width / 2 + paperWidth * 0.035;
+    const rule = paperWidth * 0.062;
+    const weight = Math.max(1, Math.round(paperWidth * 0.003));
+    ctx.fillStyle = '#8b8071';
+    ctx.fillRect(center - textEdge - rule, titleY - weight / 2, rule, weight);
+    ctx.fillRect(center + textEdge, titleY - weight / 2, rule, weight);
+    ctx.fillStyle = '#554d43';
+    ctx.font = '500 ' + Math.round(paperWidth * 0.040) + 'px ' + printSans;
+    ctx.fillText(el('print-credit').textContent, center, photoBottom + paperWidth * 0.132);
+  }
+
+  function draw() {
+    if (!current) return;
+    renderPortrait(photo, after ? turnAnchors(current.anchors, current.rotation) : null);
+    const label = after ? styles[look] : 'The Original';
+    framePrint(label);
+    el('caption').textContent = label;
+    print.setAttribute('aria-label', label + ', ' + current.name + '. ' + el('print-credit').textContent);
+  }
+
+  function queueDraw() {
+    cancelAnimationFrame(paintFrame);
+    paintFrame = requestAnimationFrame(draw);
+  }
+
+  function compare(withPaint) {
+    after = withPaint;
+    el('before').setAttribute('aria-pressed', String(!after));
+    el('after').setAttribute('aria-pressed', String(after));
+    queueDraw();
+  }
+
+  function showPhoto(source, anchors, name, isSample, tip) {
+    if (fitDialog.open) fitDialog.close();
+    current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, manuallyPlaced: false };
+    photo.width = source.naturalWidth || source.width;
+    photo.height = source.naturalHeight || source.height;
+    el('filename').textContent = name;
+    el('filename').title = name;
+    el('restore').hidden = isSample;
+    el('drop-hint').hidden = !isSample;
+    el('placement-tip').textContent = tip;
+    el('notice').textContent = '';
+    compare(true);
+    el('save').disabled = false;
+    el('place').disabled = false;
+  }
+
+  async function useSample() {
+    const id = ++loadId;
+    try {
+      await sample.decode();
+      if (id !== loadId) return;
+      showPhoto(sample, sampleFit, 'Sample portrait · Buster Keaton', true, 'Move the points or rotate the makeup.');
+    } catch {
+      if (id === loadId) el('notice').textContent = 'Upload a portrait to start painting.';
+    }
+  }
+
+  async function upload(file) {
+    if (!file) return;
+    const id = ++loadId;
+    el('notice').textContent = 'Opening your photo…';
+    try {
+      const source = await window.ClownPhoto.load(file);
+      if (id !== loadId) return;
+      const { anchors, estimated } = await window.ClownPhoto.fit(source);
+      if (id !== loadId) return;
+      const tip = estimated ? 'Placement estimated. Fine-tune it here.' : 'Paint is centered. Mark the face for a closer fit.';
+      showPhoto(source, anchors, file.name || 'Your portrait', false, tip);
+    } catch (error) {
+      if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that photo. Try a JPG, PNG, or WebP.';
+    }
+  }
+
+  el('file').addEventListener('change', event => {
+    const file = event.target.files[0];
+    event.target.value = '';
+    upload(file);
+  });
+  el('upload-photo').addEventListener('click', () => el('file').click());
+  el('restore').addEventListener('click', useSample);
+  const dropBanner = document.querySelector('.drop-banner');
+  let dragDepth = 0;
+  const hasFiles = event => [...event.dataTransfer.types].includes('Files');
+  document.addEventListener('dragover', event => {
+    if (hasFiles(event)) event.preventDefault();
+  });
+  document.addEventListener('drop', event => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    dropBanner.hidden = true;
+    if (!fitDialog.open && !guide.open) upload(event.dataTransfer.files[0]);
+  });
+  el('preview').addEventListener('dragenter', event => {
+    if (!hasFiles(event)) return;
+    dragDepth++;
+    dropBanner.hidden = false;
+  });
+  el('preview').addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) dropBanner.hidden = true;
+  });
+
+  el('before').addEventListener('click', () => compare(false));
+  el('after').addEventListener('click', () => compare(true));
+  document.querySelectorAll('[name="look"]').forEach(input => {
+    input.addEventListener('change', () => { look = input.value; compare(true); });
+  });
+  function syncAmount() {
+    const percent = el('amount').value + '%';
+    el('amount-value').value = percent;
+    el('amount').style.setProperty('--amount', percent);
+  }
+  syncAmount();
+  el('amount').addEventListener('input', () => {
+    syncAmount();
+    compare(true);
+  });
+
+  function drawFitExample() {
+    const canvas = el('fit-example-photo');
+    const ctx = canvas.getContext('2d');
+    if (!sample.complete || !sample.naturalWidth) return;
+    const { x, y, size } = exampleCrop;
+    ctx.drawImage(sample, x, y, size, size, 0, 0, canvas.width, canvas.height);
+  }
+
+  function updateFit() {
+    const index = selectedPoints.length;
+    const [title, hint] = fitSteps[index];
+    const name = featureNames[index];
+    el('fit-feature').textContent = title;
+    el('fit-prompt').textContent = hint;
+    el('fit-count').textContent = 'Step ' + (index + 1) + ' of ' + fitSteps.length;
+    Array.from(el('fit-progress').children).forEach((bar, i) => {
+      bar.classList.toggle('done', i < index);
+      bar.classList.toggle('active', i === index);
+    });
+    const example = el('fit-example-art');
+    example.dataset.feature = name;
+    const target = sampleFit[name];
+    example.style.setProperty('--target-x', 100 * (target.x - exampleCrop.x) / exampleCrop.size + '%');
+    example.style.setProperty('--target-y', 100 * (target.y - exampleCrop.y) / exampleCrop.size + '%');
+    el('fit-surface').setAttribute('aria-label', 'Place ' + title.toLowerCase() + ' on your photo');
+    el('fit-back').disabled = index === 0;
+    el('fit-use-current').hidden = index !== 0;
+    if (!cursor) cursor = { ...current.guideAnchors[name] };
+    drawFitMarks();
+  }
+
+  function drawFitMarks() {
+    el('fit-marks').replaceChildren();
+    const addMark = (point, isCursor) => {
+      const dot = document.createElement('i');
+      dot.className = isCursor ? 'fit-dot cursor' : 'fit-dot';
+      dot.style.left = 100 * point.x / photo.width + '%';
+      dot.style.top = 100 * point.y / photo.height + '%';
+      el('fit-marks').append(dot);
+    };
+    selectedPoints.forEach(point => addMark(point, false));
+    if (showCursor) addMark(cursor, true);
+  }
+
+  function mark(point) {
+    if (selectedPoints.length === 1 && (point.x <= selectedPoints[0].x || Math.hypot(point.x - selectedPoints[0].x, point.y - selectedPoints[0].y) < 2)) {
+      el('fit-prompt').textContent = 'Mark the other eye, to the right of your first point.';
+      return;
+    }
+    selectedPoints.push(point);
+    cursor = null;
+    if (selectedPoints.length < featureNames.length) {
+      updateFit();
+      return;
+    }
+    startRefining(Object.fromEntries(featureNames.map((name, i) => [name, selectedPoints[i]])));
+  }
+
+  const handles = window.ClownDragPoints(el('fit-handles'), fitPhoto, (feature, point) => {
+    if (!draftAnchors) return;
+    if (feature === 'nose' && draftRotation) {
+      // Rebase around the moved pivot, holding the other three marks still.
+      const displayed = { ...turnAnchors(draftAnchors, draftRotation), nose: point };
+      draftAnchors = turnAnchors(displayed, -draftRotation);
+    } else {
+      draftAnchors[feature] = turnPoint(point, draftAnchors.nose, -draftRotation);
+    }
+    if (fitFrame) return;
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0;
+      if (fitDialog.open && draftAnchors) renderPortrait(fitPhoto, turnAnchors(draftAnchors, draftRotation));
+    });
+  });
+
+  function setRefining(refining) {
+    const surface = el('fit-surface');
+    fitDialog.classList.toggle('refining', refining);
+    fitDialog.querySelector('.fit-guide').hidden = refining;
+    for (const id of ['fit-count', 'fit-progress', 'fit-keys', 'fit-back', 'fit-marks']) {
+      el(id).hidden = refining;
+    }
+    for (const id of ['drag-instructions', 'fit-handles', 'fit-replace', 'fit-apply', 'fit-rotation']) {
+      el(id).hidden = !refining;
+    }
+    el('fit-title').textContent = refining ? 'Fine-tune placement' : 'Adjust placement';
+    el('fit-target-label').textContent = refining ? 'Live preview' : 'Your photo';
+    surface.setAttribute('role', refining ? 'group' : 'button');
+    surface.tabIndex = refining ? -1 : 0;
+    surface.setAttribute('aria-describedby', refining ? 'drag-instructions' : 'fit-prompt fit-keys');
+  }
+
+  function setRotation(degrees) {
+    if (!draftAnchors) return;
+    draftRotation = degrees % 360;
+    if (draftRotation > 180) draftRotation -= 360;
+    if (draftRotation < -180) draftRotation += 360;
+    const displayed = turnAnchors(draftAnchors, draftRotation);
+    handles.show(displayed, photo.width, photo.height, draftRotation === 0);
+    renderPortrait(fitPhoto, displayed);
+    el('rotation-value').textContent = (draftRotation < 0 ? '−' + -draftRotation : draftRotation) + '°';
+    el('rotate-reset').disabled = draftRotation === 0;
+  }
+
+  el('rotate-left').addEventListener('click', () => setRotation(draftRotation - 5));
+  el('rotate-right').addEventListener('click', () => setRotation(draftRotation + 5));
+  el('rotate-reset').addEventListener('click', () => setRotation(0));
+
+  function startRefining(anchors, degrees = 0) {
+    draftAnchors = { ...anchors };
+    setRefining(true);
+    el('fit-surface').setAttribute('aria-label', 'Makeup placement points');
+    setRotation(degrees);
+    el('fit-title').focus({ preventScroll: true });
+  }
+
+  function startGuide(keyboard) {
+    draftAnchors = null;
+    draftRotation = 0;
+    handles.hide();
+    setRefining(false);
+    renderPortrait(fitPhoto, null);
+    drawFitExample();
+    selectedPoints = [];
+    cursor = null;
+    showCursor = keyboard;
+    updateFit();
+    el('fit-surface').focus({ preventScroll: true });
+  }
+
+  el('place').addEventListener('click', event => {
+    if (!current) return;
+    const scale = Math.min(1, 1000 / Math.max(photo.width, photo.height));
+    fitPhoto.width = Math.max(1, Math.round(photo.width * scale));
+    fitPhoto.height = Math.max(1, Math.round(photo.height * scale));
+    el('fit-surface').style.setProperty('--fit-aspect', fitPhoto.width / fitPhoto.height);
+    fitDialog.showModal();
+    if (current.manuallyPlaced) startRefining(current.anchors, current.rotation);
+    else startGuide(event.detail === 0);
+  });
+  const clamp = (value, max) => Math.max(0, Math.min(max, value));
+  el('fit-surface').addEventListener('click', event => {
+    if (draftAnchors) {
+      if (event.target === fitPhoto) setRotation(draftRotation + 5);
+      return;
+    }
+    const bounds = el('fit-photo').getBoundingClientRect();
+    showCursor = false;
+    mark({
+      x: clamp((event.clientX - bounds.left) / bounds.width, 1) * photo.width,
+      y: clamp((event.clientY - bounds.top) / bounds.height, 1) * photo.height
+    });
+  });
+  el('fit-surface').addEventListener('keydown', event => {
+    if (draftAnchors) return;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      showCursor = true;
+      mark(cursor);
+      return;
+    }
+    const moves = { ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] };
+    if (!Object.hasOwn(moves, event.key)) return;
+    event.preventDefault();
+    const step = (event.shiftKey ? 0.025 : 0.004) * Math.min(photo.width, photo.height);
+    const [dx, dy] = moves[event.key];
+    cursor = { x: clamp(cursor.x + dx * step, photo.width), y: clamp(cursor.y + dy * step, photo.height) };
+    showCursor = true;
+    drawFitMarks();
+  });
+  el('fit-back').addEventListener('click', event => {
+    cursor = selectedPoints.pop();
+    showCursor = event.detail === 0;
+    updateFit();
+    el('fit-surface').focus({ preventScroll: true });
+  });
+  el('fit-use-current').addEventListener('click', () => startRefining(current.anchors, current.rotation));
+  el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
+  el('fit-apply').addEventListener('click', () => {
+    if (!draftAnchors) return;
+    current.anchors = draftAnchors;
+    current.rotation = draftRotation;
+    current.manuallyPlaced = true;
+    el('placement-tip').textContent = 'Open again to move or rotate the makeup.';
+    fitDialog.close();
+    compare(true);
+  });
+  el('fit-cancel').addEventListener('click', () => fitDialog.close());
+  fitDialog.addEventListener('close', () => {
+    if (fitDialog.open) return;
+    cancelAnimationFrame(fitFrame);
+    fitFrame = 0;
+    draftAnchors = null;
+    handles.hide();
+  });
+  el('help-open').addEventListener('click', () => guide.showModal());
+  el('help-close').addEventListener('click', () => guide.close());
+
+  el('save').addEventListener('click', () => {
+    if (!current) return;
+    const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
+    const filename = base + '-' + (after ? look : 'original') + '.png';
+    const failed = () => { el('notice').textContent = 'Couldn’t save this portrait. Try opening a photo again.'; };
+    draw();
+    try {
+      print.toBlob(blob => {
+        if (!blob) return failed();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }, 'image/png');
+    } catch { failed(); }
+  });
+
+  el('save').disabled = true;
+  el('place').disabled = true;
+  useSample();
+})();

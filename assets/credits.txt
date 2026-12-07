@@ -1,0 +1,13 @@
+portrait.jpg
+
+Buster Keaton, circa 1920. Photograph by Bain News Service.
+George Grantham Bain Collection, Library of Congress, ggbain.32451.
+https://hdl.loc.gov/loc.pnp/ggbain.32451
+
+Source image: “Busterkeaton edit.jpg”, Wikimedia Commons.
+https://commons.wikimedia.org/wiki/File:Busterkeaton_edit.jpg
+Commons identifies this image as public domain. The Library of Congress
+lists no known restrictions on photographs in the Bain Collection.
+https://www.loc.gov/collections/bain/about-this-collection/rights-and-access/
+
+The demo uses the restored scan, cropped to a square, resized, and toned.

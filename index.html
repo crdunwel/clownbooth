@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="sample-portrait" content="assets/portrait.jpg">
+  <meta name="theme-color" content="#fbf7ee">
+  <meta name="description" content="Turn a portrait into a clown, right in your browser. Pick a look, adjust the greasepaint, and take the picture home.">
+  <title>Clown Booth — Photo studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23c64230'/%3E%3Cellipse cx='23' cy='21' rx='7' ry='5' fill='%23ffe2cf'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="studio.css">
+  <script defer src="illustrations.js"></script>
+  <script defer src="paint.js"></script>
+  <script defer src="photo.js"></script>
+  <script defer src="drag-points.js"></script>
+  <script defer src="studio.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.1 2c-1.3.9-1.7 1.3-1.7 2.6m0 3h.01"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="image" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="m5 17 5.2-5.5 3.7 4 2.6-2.6 4 4.2"/><circle cx="15.7" cy="8.6" r="1"/></symbol>
+    <symbol id="crosshair" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+    <symbol id="kit" viewBox="0 0 24 24"><rect x="2.5" y="7" width="19" height="14" rx="2"/><path d="M8 7V5c0-1 .6-2 2-2h4c1.4 0 2 1 2 2v2M3 12h18m-11 0v2h4v-2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="turn-left" viewBox="0 0 24 24"><path d="M4 4v6h6M4.5 10a8 8 0 1 1 .7 6.5"/></symbol>
+    <symbol id="turn-right" viewBox="0 0 24 24"><path d="M20 4v6h-6m5.5 0a8 8 0 1 0-.7 6.5"/></symbol>
+  </svg>
+  <header class="masthead">
+    <div class="wrap mast-inner">
+      <div class="brand"><canvas id="brand-face" width="128" height="128" aria-hidden="true"></canvas><span>Clown Booth</span></div>
+      <button class="help-button" id="help-open" type="button"><svg class="ico"><use href="#help"/></svg>How it works</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro" aria-labelledby="title">
+      <div><h1 id="title">Play the <em>fool.</em></h1>
+      <p>Turn a perfectly respectable portrait into a clown.</p></div>
+      <div class="upload-group">
+        <button type="button" class="button primary" id="upload-photo"><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
+        <span>JPG, PNG or WebP</span>
+        <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+      </div>
+    </section>
+    <div class="workspace">
+      <section class="preview panel" id="preview" aria-labelledby="preview-heading">
+        <div class="preview-head">
+          <h2 class="label" id="preview-heading"><svg class="ico"><use href="#eye"/></svg>Live preview</h2>
+          <div class="compare" role="group" aria-label="Photo comparison"><button type="button" id="before" aria-pressed="false">Before</button><button type="button" id="after" aria-pressed="true">After</button></div>
+        </div>
+        <div class="stage" id="stage">
+          <div class="stage-art" aria-hidden="true"><i class="spark s1"></i><i class="spark s2"></i><i class="spark s3"></i><i class="spark s4"></i><i class="spark s5"></i><i class="spark s6"></i></div>
+          <canvas id="print" class="print" width="600" height="700" role="img" aria-label="Framed clown portrait">
+            <span id="caption">The Classic</span> · <span id="print-credit">Made @ clownbooth.com</span>
+          </canvas>
+          <canvas id="photo" width="600" height="600" hidden aria-hidden="true"></canvas>
+          <div class="drop-banner" hidden>Drop your portrait</div>
+        </div>
+        <div class="preview-foot"><span class="filename"><svg class="ico"><use href="#image"/></svg><span id="filename">Sample portrait</span></span><button type="button" class="text-button" id="restore" hidden>Use sample</button><span id="drop-hint">Or drop a photo here</span></div>
+      </section>
+      <section class="kit panel" aria-labelledby="kit-title">
+        <div class="kit-title"><h2 id="kit-title">Makeup kit</h2><svg class="ico"><use href="#kit"/></svg></div>
+        <fieldset class="look-section"><legend>Choose a look</legend>
+          <div class="looks">
+            <label class="look"><input type="radio" name="look" value="classic" checked><span class="look-card"><span class="swatch classic"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Classic</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="pierrot"><span class="look-card"><span class="swatch pierrot"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Pierrot</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="rodeo"><span class="look-card"><span class="swatch rodeo"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Rodeo</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="harlequin"><span class="look-card"><span class="swatch harlequin"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Harlequin</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="bubblegum"><span class="look-card"><span class="swatch bubblegum"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Bubblegum</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+            <label class="look"><input type="radio" name="look" value="sunburst"><span class="look-card"><span class="swatch sunburst"><canvas width="220" height="160" aria-hidden="true"></canvas></span><span class="look-name">Sunburst</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></label>
+          </div>
+        </fieldset>
+        <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value"></output></div>
+          <input type="range" id="amount" min="0" max="100" value="95">
+        </div>
+        <div class="placement-section"><button id="place" type="button" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
+          <p id="placement-tip">Move the points or rotate the makeup.</p>
+        </div>
+        <button id="save" type="button" class="button download"><svg class="ico"><use href="#download"/></svg>Download portrait</button>
+      </section>
+    </div>
+    <p class="notice" id="notice" role="status" aria-live="polite"></p>
+    <footer><span><svg class="ico"><use href="#lock"/></svg>Your photo stays on your device.</span></footer>
+  </main>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Start with the sample or upload a portrait, then choose a look and a paint intensity.</p><p>Open <strong>Adjust placement</strong> to mark the eyes, nose, and mouth, or choose <strong>Skip to drag &amp; rotate</strong> to use the current points.</p><p>On the final screen, drag a point to move it, or focus it and nudge it with the arrow keys. Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
+    <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span></div>
+    <p id="drag-instructions" hidden>Drag a point to move it. Click or tap elsewhere on the photo to rotate right.<span class="keyboard-tip"> Use the arrow keys to nudge a focused point.</span></p>
+    <div id="fit-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="fit-layout">
+      <aside class="fit-guide" aria-label="Placement guide">
+        <figure class="fit-example"><figcaption class="fit-pane-label">Example</figcaption>
+          <div class="fit-example-art" id="fit-example-art" aria-hidden="true">
+            <canvas id="fit-example-photo" width="320" height="320"></canvas>
+            <span class="fit-hit"></span><span class="fit-ripple"></span>
+            <span class="fit-pointer"><svg viewBox="0 0 51 56" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <g stroke="#332e25" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path fill="#fff8e6" d="M3 3.4C4.8 1.5 7 2.6 9.1 4.9l14.6 14.7-3.6-5.3c-1.3-2.1-.8-3.8.9-4.7 1.6-1 3.2-.4 4.7 1.2l5.7 6.3-1.9-3.2c-1.1-2 .2-3.8 1.9-4.2 1.6-.4 2.8.2 4.2 1.8l4.5 5.2c-.2-1.7.6-2.7 1.9-3.1 2-.5 3.3.9 4.4 2.9 3.6 6.9 3.5 12.2 1.7 18.1-.9 2.5-.6 4.1.6 6.4l-12.9 9.4c-3.1-3.6-7-5.1-10.7-6.7-5.1-2.3-8.4-5-11.9-9.5l-6.1-7.8c-1.8-2.4-1.5-4.4.1-5.5 1.7-1.2 3.6-.6 5.2 1l7.4 6.8c1.5 1.2 2.8-.1 1.7-1.6L3.7 8.5C2.1 6.5 1.8 4.7 3 3.4Z"/>
+                <path d="m24.4 20.6 3.1 3.1M31.6 17.1l3.4 4M40.2 16.7l2.3 3.3M28.2 32.4c1.8 2.6 4.1 4.2 6.5 5" />
+                <path fill="#ce5c46" d="m34 47.3 13.8-10.1 3.9 6.2-13.3 10.7z"/>
+              </g></svg></span>
+          </div>
+        </figure>
+        <div class="fit-step-copy">
+          <div aria-live="polite" aria-atomic="true"><h3 id="fit-feature">Left eye</h3><p id="fit-prompt">Tap the pupil on the left side of your photo.</p></div>
+          <button type="button" class="text-button" id="fit-use-current">Skip to drag &amp; rotate</button>
+        </div>
+      </aside>
+      <section class="fit-target" aria-labelledby="fit-target-label"><h3 class="fit-pane-label" id="fit-target-label">Your photo</h3>
+        <div id="fit-mat"><div id="fit-surface" tabindex="0" role="button" aria-label="Place the left eye on your photo" aria-describedby="fit-prompt fit-keys"><canvas id="fit-photo" aria-hidden="true"></canvas><div id="fit-marks" aria-hidden="true"></div><div id="fit-handles" hidden></div></div></div>
+      </section>
+    </div>
+    <div id="fit-rotation" role="group" aria-labelledby="rotation-label" aria-describedby="rotation-help" hidden>
+      <div class="rotation-head"><span id="rotation-label">Makeup rotation</span><output id="rotation-value" aria-label="Makeup angle" aria-live="polite">0°</output></div>
+      <div class="rotation-buttons">
+        <button type="button" class="button secondary small" id="rotate-left"><svg class="ico" aria-hidden="true"><use href="#turn-left"/></svg>Rotate left</button>
+        <button type="button" class="button secondary small" id="rotate-right"><svg class="ico" aria-hidden="true"><use href="#turn-right"/></svg>Rotate right</button>
+        <button type="button" class="text-button" id="rotate-reset" aria-label="Reset makeup rotation" disabled>Reset</button>
+      </div>
+      <p id="rotation-help">Each click turns the paint 5° around the nose. Choose <strong>Done</strong> to keep it.</p>
+    </div>
+    <div class="fit-bottom"><span id="fit-keys">Arrow keys to aim · Enter to place</span><button type="button" class="text-button" id="fit-replace" hidden>Place points again</button><div><button type="button" class="text-button" id="fit-back" disabled>Back</button><button type="button" class="button secondary small" id="fit-cancel">Cancel</button><button type="button" class="button primary small" id="fit-apply" hidden>Done</button></div></div>
+  </div></dialog>
+  <noscript>This photo editor needs JavaScript to draw on your portrait.</noscript>
+</body>
+</html>
