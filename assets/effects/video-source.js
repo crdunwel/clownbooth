@@ -172,9 +172,9 @@
     preview.file = file;
     preview.movieTimeline = () => {
       movie ??= timeline(24, false);
-      const reference = preview.fitFrameIndex || 0;
-      movie.fitFrameIndex = reference === 0 ? 0 : Math.min(movie.frameCount - 1,
-        Math.floor((reference + 0.5) * movie.frameCount / preview.frameCount));
+      movie.fromPreviewFrame = index => index === 0 ? 0 : Math.min(movie.frameCount - 1,
+        Math.floor((index + 0.5) * movie.frameCount / preview.frameCount));
+      movie.fitFrameIndex = movie.fromPreviewFrame(preview.fitFrameIndex || 0);
       movie.fitDetected = preview.fitDetected;
       return movie;
     };

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Clown Booth – Free Clown Makeup Photo Editor</title>
-  <meta name="description" content="Add clown makeup or body art to photos, GIFs and short videos. Save a framed print, animated GIF, or MP4 with the original audio. All editing runs on your device.">
+  <meta name="description" content="Add face paint, body art, or both to photos, GIFs and short videos. Save a framed print, animated GIF, or MP4 with the original audio. All editing runs on your device.">
   <link rel="canonical" href="https://clownbooth.com/">
   <link rel="preload" href="assets/classic-print.webp" as="image" type="image/webp" fetchpriority="high">
   <meta name="theme-color" content="#faf7ee">
@@ -126,6 +126,10 @@
       </section>
       <section class="kit panel" aria-labelledby="kit-title">
         <div class="kit-title"><h2 id="kit-title">Makeup kit</h2><svg class="ico"><use href="#kit"/></svg></div>
+        <div class="paint-layers" role="group" aria-label="Paint layers">
+          <label><input id="face-paint" type="checkbox" data-editor-control disabled checked> Face paint</label>
+          <label id="body-art-control" hidden><input id="body-art" type="checkbox" data-editor-control disabled> Body art<span id="body-person" hidden></span></label>
+        </div>
         <fieldset class="look-section" data-editor-control disabled><legend id="look-legend">Choose a look</legend>
           <p id="group-hint" role="status" hidden></p>
           <p id="look-intro">Pick a look to check the fit.</p>
@@ -144,9 +148,8 @@
         <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value">95%</output></div>
           <input type="range" id="amount" data-editor-control disabled min="0" max="100" value="95">
         </div>
-        <div class="placement-section"><button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
+        <div class="placement-section" id="placement-section"><button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
           <p id="placement-tip" role="status" aria-live="polite">Move or resize the paint.</p>
-          <button id="art-mode" type="button" class="text-button" data-editor-control hidden>Use face paint</button>
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
@@ -268,7 +271,7 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo, GIF, or video up to 15 seconds long and pick a look. For videos, use an MP4, MOV, or WebM that plays in your browser. Save your edited video as an MP4 with its sound or as a silent GIF. When the face is out of view, the booth can fit body art to the torso and arms.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. In a group shot, tap a face to edit it. Open <strong>Tools</strong> to place the points by hand or adjust rotation.</p><p>Choose <strong>Done</strong> to keep the fit. For still photos, download a print, sticker, or moving Polaroid. Open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo, GIF, or video up to 15 seconds long and pick a look. For videos, use an MP4, MOV, or WebM that plays in your browser. Save your edited video as an MP4 with its sound or as a silent GIF. When a torso is visible, you can switch on body art. Use the two checkboxes to wear either kind of paint or both.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. In a group shot, tap a face to edit it. Open <strong>Tools</strong> to place the points by hand or adjust rotation.</p><p>Choose <strong>Done</strong> to keep the fit. For still photos, download a print, sticker, or moving Polaroid. Open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span>
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>

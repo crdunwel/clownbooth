@@ -112,7 +112,12 @@ legend, .control-label label { font-weight: 650; font-size: .92rem; padding: 0; 
 .secondary:hover { background: #f1eddf; }
 .placement-section .button, .download { width: 100%; }
 .placement-section .button { min-height: 40px; padding-block: 8px; font-size: .90rem; }
-#art-mode { display: block; margin: 3px auto 0; }
+/* Native checkboxes keep each paint layer independently selectable. */
+.paint-layers { display: flex; flex-wrap: wrap; gap: 0 1rem; margin: -10px 0 10px; }
+.paint-layers label { display: inline-flex; align-items: center; min-height: 44px; gap: 6px; font-size: .9rem; font-weight: 650; cursor: pointer; }
+.paint-layers input { width: 17px; height: 17px; margin: 0; accent-color: var(--red); }
+#body-person { font-size: .8rem; color: var(--muted); }
+#placement-section[hidden] + .kit-actions { margin-top: 16px; }
 #place.fit-suggested { color: #7e3026; background: #f7e8db; border-color: var(--red); box-shadow: inset 3px 0 var(--red); }
 .placement-section p { margin-top: 6px; color: var(--muted); font-size: .79rem; text-align: center; }
 .download { background: var(--ink); color: #fff9ea; }

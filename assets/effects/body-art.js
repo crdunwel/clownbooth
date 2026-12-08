@@ -20,10 +20,11 @@
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const inFrame = p => p.x >= 0 && p.y >= 0 && p.x <= 1 && p.y <= 1;
 
-  function inspect(points, width, height) {
+  function inspect(points, width, height, faces) {
     const pixel = i => ({x: points[i].x * width, y: points[i].y * height});
     const clear = i => points[i].visibility >= 0.78 && inFrame(points[i]);
-    if (![11, 12, 23, 24].every(clear) || ![13, 14, 25, 26].some(clear)) return null;
+    if (![11, 12].every(clear)) return null;
+    if (!faces && (![23, 24].every(clear) || ![13, 14, 25, 26].some(clear))) return null;
     const left = pixel(11), right = pixel(12);
     const shoulder = mid(left, right), hip = mid(pixel(23), pixel(24));
     const length = distance(shoulder, hip);
@@ -41,11 +42,36 @@
     const side = (a, b) => ((a.x - b.x) * dy - (a.y - b.y) * dx) / length;
     const back = side(left, right) < -0.60 * span && side(pixel(23), pixel(24)) < -0.18 * span &&
       (points[0].z - (points[7].z + points[8].z) / 2) * width > 0.16 * span;
-    if (!clipped && !back) return null;
+    const facePoints = [0, 2, 5].map(pixel);
+    let visibleHip = hip, faceIndex;
+    if (faces) {
+      if (!head.every(p => p.visibility >= 0.65 && inFrame(p))) return null;
+      // The hip estimates can fall outside an upper-body portrait. Require
+      // visible chest below both measured shoulders, and end the art at its edge.
+      let fraction = 1;
+      if (dx) fraction = Math.min(fraction, ((dx > 0 ? width : 0) - shoulder.x) / dx);
+      if (dy) fraction = Math.min(fraction, ((dy > 0 ? height : 0) - shoulder.y) / dy);
+      if (fraction * length < Math.max(20, span * 0.44)) return null;
+      if (!clear(13) && !clear(14) && ![23, 24].some(i => points[i].visibility >= 0.45)) return null;
+      visibleHip = {x: shoulder.x + fraction * dx, y: shoulder.y + fraction * dy};
+
+      const poseEyes = mid(facePoints[1], facePoints[2]);
+      const matches = [];
+      for (const [index, anchors] of faces.entries()) {
+        if (!anchors) continue;
+        const eyes = mid(anchors.leftEye, anchors.rightEye);
+        const tolerance = Math.max(4, distance(anchors.leftEye, anchors.rightEye) * 0.90, span * 0.12);
+        const error = Math.max(distance(facePoints[0], anchors.nose), distance(poseEyes, eyes)) / tolerance;
+        matches.push({index, error});
+      }
+      matches.sort((a,b) => a.error - b.error);
+      if (!matches.length || matches[0].error > 1 || (matches.length > 1 && matches[1].error - matches[0].error < 0.25)) return null;
+      faceIndex = matches[0].index;
+    } else if (!clipped && !back) return null;
 
     const arms = [[11, 13, 15], [12, 14, 16]].map(indices =>
       indices.map(i => clear(i) ? pixel(i) : null));
-    return {shoulder, hip, span, arms, head: clipped ? null : pixel(0), facePoints: [0, 2, 5].map(pixel)};
+    return {shoulder, hip: visibleHip, span, arms, head: clipped ? null : facePoints[0], facePoints, faceIndex};
   }
 
   async function hasFaceAtHead(source, body) {
@@ -60,24 +86,52 @@
     return (await window.ClownMesh.detect(crop, 'FRAME')).length > 0;
   }
 
-  // Called after the face-fitting pass finds no face. If a second pose is
-  // ambiguous, leave the image available for the usual manual placement.
-  async function detect(source) {
+  function detectLandmarks(task, source) {
+    const result = task.detect(source);
+    try { return result.landmarks; }
+    finally { result.close?.(); }
+  }
+
+  // A chest-up portrait can fill the model's entire view. Give the detector
+  // a small margin, then test every landmark against the original photo.
+  function retryChestCrop(task, source, width, height) {
+    const canvas = document.createElement('canvas');
+    const edge = 480;
+    canvas.width = canvas.height = edge;
+    const scale = edge / (1.15 * Math.max(width, height));
+    const left = (edge - width * scale) / 2, top = (edge - height * scale) * 0.02;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#888';
+    ctx.fillRect(0, 0, edge, edge);
+    ctx.drawImage(source, left, top, width * scale, height * scale);
+    return detectLandmarks(task, canvas).map(points => points.map(p => ({
+      x: (p.x * edge - left) / (width * scale), y: (p.y * edge - top) / (height * scale),
+      z: p.z * edge / (width * scale), visibility: p.visibility
+    })));
+  }
+
+  // With measured faces, associate a torso only with the same person's nose
+  // and eyes. Without them, use the stricter crop/rear-view fallback.
+  async function detect(source, {faces} = {}) {
+    if (faces && !faces.length) return null;
     const width = source.naturalWidth || source.width, height = source.naturalHeight || source.height;
     if (Math.min(width, height) < 48) return null;
     const task = await loadModel();
-    const result = task.detect(source);
-    try {
-      let best = null;
-      for (const points of result.landmarks) {
-        const body = inspect(points, width, height);
-        if (!body || (body.head && await hasFaceAtHead(source, body))) return null;
-        if (!best || body.span > best.span) best = body;
+    let poses = detectLandmarks(task, source);
+    if (!poses.length && faces?.length === 1 && faces[0]) {
+      const eyeSpan = distance(faces[0].leftEye, faces[0].rightEye);
+      if (eyeSpan > Math.min(width, height) * 0.10 && height - faces[0].nose.y > 2.4 * eyeSpan) {
+        poses = retryChestCrop(task, source, width, height);
       }
-      return best;
-    } finally {
-      result.close?.();
     }
+    let best = null;
+    for (const points of poses) {
+      const body = inspect(points, width, height, faces);
+      if (!body && faces) continue;
+      if (!body || (!faces && body.head && await hasFaceAtHead(source, body))) return null;
+      if (!best || body.span > best.span) best = body;
+    }
+    return best;
   }
 
   // Each motif comes from its matching face paint. The same forms appear as

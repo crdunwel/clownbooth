@@ -109,9 +109,10 @@
     const sx = w / source.width, sy = h / source.height;
     const small = surface(w, h, true);
     small.globalCompositeOperation = 'copy';
+    const referenceIndex = body.frameIndex ?? source.fitFrameIndex ?? 0;
     let cache = poseCache.get(source);
-    if (!cache || cache.pose !== body.pose) {
-      cache = {pose:body.pose, frames:new Map()};
+    if (!cache || cache.pose !== body.pose || cache.referenceIndex !== referenceIndex) {
+      cache = {pose:body.pose, referenceIndex, frames:new Map()};
       poseCache.set(source, cache);
     }
     const complete = cache.frames.size === source.frameCount;
@@ -173,22 +174,34 @@
 
     const reference = complete ? null : {pose:body.pose, pixels:bodyPixels(body.reference || source.poster)};
     let last;
-    return async (canvas, index, signal) => {
+    return async (canvas, index, signal, faceTrack) => {
       if (complete) return cache.frames.get(index);
       const pixels = bodyPixels(canvas);
       let pose = cache.frames.get(index);
       if (!cache.frames.has(index)) {
         let detectorFailed = false;
-        if (index === (source.fitFrameIndex ?? 0)) pose = body.pose;
+        if (index === referenceIndex) pose = body.pose;
         else {
           pose = null;
           try {
-            if (!(await window.ClownMesh.detect(canvas, 'FRAME')).length) {
+            // A torso fitted to a visible face stays associated with that
+            // person, including when the user turns their face paint off.
+            const anchors = faceTrack?.visible ? faceTrack.anchors : null;
+            const detectPose = () => body.subject
+              ? anchors && window.ClownBodyArt.detect(canvas, {faces:[anchors]})
+              : window.ClownBodyArt.detect(canvas);
+            if (body.subject || !(await window.ClownMesh.detect(canvas, 'FRAME')).length) {
               signal.throwIfAborted();
-              // Re-anchor periodically so small changes cannot accumulate into
-              // a track on a completely different subject or background.
-              pose = (last && index % 12 !== 0 && translated(last, pixels)) ||
-                translated(reference, pixels) || await window.ClownBodyArt.detect(canvas);
+              // Occasionally measure arm and torso angles again. Between
+              // measurements, matching image patches keep the paint steady.
+              const refresh = body.subject && anchors && index % 4 === 0;
+              if (refresh) pose = await detectPose();
+              if (!pose) {
+                pose = (last && index % 12 !== 0 && translated(last, pixels)) || translated(reference, pixels);
+                if (pose && body.subject && anchors &&
+                    Math.hypot(anchors.nose.x-pose.head.x, anchors.nose.y-pose.head.y) > pose.span*0.4) pose = null;
+                if (!pose && !refresh) pose = await detectPose();
+              }
             }
           } catch {
             detectorFailed = true;
@@ -311,14 +324,18 @@
       Math.ceil((photoRect.x+photoRect.width)*sx)-Math.floor(photoRect.x*sx),
       Math.ceil((photoRect.y+photoRect.height)*sy)-Math.floor(photoRect.y*sy));
     const paint = surface(w,h,true);
+    // Tracking all the fitted subjects also lets a body-only export keep
+    // the selected person's pose in a group. Only requested faces are drawn.
+    const subjects = body?.subjects || faces;
+    const bodySubjectIndex = body?.subject ? subjects.indexOf(body.subject) : -1;
     const styles = faces.map(face => {
       const sizes = {};
       for (const name of [...features,'cheeks']) {
         sizes[name]=(face.baseSizes[name]??1)*(face.adjustments[name]??1)*(face.adjustments.all??1);
       }
-      return {...face,sizes};
+      return {...face,sizes,trackIndex:subjects.indexOf(face)};
     });
-    const motion = styles.length ? tracker(source,styles) : null;
+    const motion = subjects.length ? tracker(source, subjects) : null;
     const followBody = body && bodyTracker(source, body);
     for await (const {canvas, delay, index} of source.frames(signal)) {
       signal.throwIfAborted();
@@ -326,20 +343,19 @@
       paint.clearRect(0,0,w,h);
       paint.scale(w/source.width,h/source.height);
       paint.drawImage(canvas,0,0);
-      if (body) {
-        const pose = await followBody(canvas, index, signal);
+      const tracks = motion ? await motion.follow(canvas, index, signal) : [];
+      signal.throwIfAborted();
+      if (followBody) {
+        const pose = await followBody(canvas, index, signal, tracks[bodySubjectIndex]);
         signal.throwIfAborted();
         if (pose) window.ClownBodyArt.draw(paint, pose, body.look, body.intensity);
-      } else if (motion) {
-        const tracks = await motion.follow(canvas,index,signal);
-        signal.throwIfAborted();
-        for (let i=styles.length-1; i>=0; i--) {
-          const face = styles[i], track = tracks[i];
-          if (!track.visible || face.intensity <= 0) continue;
-          const anchors = fitPoints(motion.bases[i],face.anchors,track.anchors,face.rotation);
-          window.ClownPaint.draw(paint,anchors,face.look,face.intensity/100,face.sizes,
-            unpackMesh(track,face.geometry),canvas);
-        }
+      }
+      for (let i=styles.length-1; i>=0; i--) {
+        const face = styles[i], track = tracks[face.trackIndex];
+        if (!track.visible || face.intensity <= 0) continue;
+        const anchors = fitPoints(motion.bases[face.trackIndex],face.anchors,track.anchors,face.rotation);
+        window.ClownPaint.draw(paint,anchors,face.look,face.intensity/100,face.sizes,
+          unpackMesh(track,face.geometry),canvas);
       }
       output.fillRect(x,y,w,h);
       output.drawImage(paint.canvas,x,y,w,h);

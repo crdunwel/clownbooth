@@ -82,15 +82,21 @@
       [name, turnPoint(anchors[name], anchors.nose, degrees)]));
   }
 
-  function renderPortrait(canvas, anchors, baseSizes = activeFace.baseSizes, adjustments = activeFace.adjustments) {
+  function bodyWearer() {
+    return current.faces[current.bodyPose?.faceIndex ?? 0];
+  }
+
+  function renderPortrait(canvas, anchors, baseSizes = activeFace.baseSizes, adjustments = activeFace.adjustments, showBody = current.useBodyArt) {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.scale(canvas.width / photo.width, canvas.height / photo.height);
     ctx.drawImage(current.source, 0, 0, photo.width, photo.height);
-    if (anchors && current.useBodyArt) {
-      window.ClownBodyArt.draw(ctx, current.bodyPose, look, activeFace.intensity / 100);
-    } else if (anchors) {
+    if (showBody && current.bodyReference === current.source) {
+      const wearer = bodyWearer();
+      window.ClownBodyArt.draw(ctx, current.bodyPose, wearer.look, wearer.intensity / 100);
+    }
+    if (anchors) {
       // Paint smaller faces first so the foreground face wins any overlap.
       for (let i = current.faces.length - 1; i >= 0; i--) {
         const face = current.faces[i];
@@ -244,11 +250,19 @@
     updateGifControls();
   });
 
-  function renderOptions(signal) {
-    const body = after && current.useBodyArt ? {pose:current.bodyPose, reference:current.source, look, intensity:activeFace.intensity / 100} : null;
+  function renderOptions(signal, timeline = current.animation) {
+    let body = null;
+    if (after && current.useBodyArt) {
+      const wearer = bodyWearer();
+      const subject = current.faces[current.bodyPose.faceIndex];
+      body = {pose:current.bodyPose, reference:current.bodyReference,
+        frameIndex:timeline.fromPreviewFrame?.(current.bodyFrameIndex) ?? current.bodyFrameIndex,
+        subject, subjects:subject ? current.faces : undefined,
+        look:wearer.look, intensity:wearer.intensity / 100};
+    }
     // A clip can acquire a face after the fitting pass. The video tracker
     // keeps those early empty frames clean until it finds a subject.
-    const useFaces = after && !body && (hasFaceFit() || current.animation.kind === 'video');
+    const useFaces = after && current.useFacePaint && (hasFaceFit() || current.animation.kind === 'video');
     return {frame:snapshot(print), photoRect:{...printImageRect}, faces:useFaces ? current.faces : [], body, signal};
   }
 
@@ -287,14 +301,16 @@
   }
 
   function originalPrint() {
-    return !after || (!current.animation && !current.useBodyArt && !hasFaceFit());
+    return !after || (!current.useBodyArt && !(current.useFacePaint && (hasFaceFit() || current.animation?.kind === 'video')));
   }
 
   function draw() {
     if (!current) return;
-    const showPaint = after && (current.useBodyArt || hasFaceFit());
-    renderPortrait(photo, showPaint ? turnAnchors(activeFace.anchors, activeFace.rotation) : null);
-    const label = originalPrint() ? 'The Original' : current.faces.length > 1 ? 'The Whole Circus' : styles[look];
+    const showFace = after && current.useFacePaint && hasFaceFit();
+    renderPortrait(photo, showFace ? turnAnchors(activeFace.anchors, activeFace.rotation) : null,
+      activeFace.baseSizes, activeFace.adjustments, after && current.useBodyArt);
+    const label = originalPrint() ? 'The Original' : current.useFacePaint && current.faces.length > 1 ? 'The Whole Circus' :
+      styles[current.useBodyArt ? bodyWearer().look : look];
     framePrint(label);
     print.hidden = false;
     el('sample-print').hidden = true;
@@ -334,8 +350,12 @@
       manuallyPlaced: false
     }));
     clearGifJob();
-    current = { source, name, isSample, detected, pickedLook: false, faces, animation, bodyPose, useBodyArt:Boolean(bodyPose) };
+    const bodyOnly = Boolean(bodyPose && !detected);
+    current = {source, name, isSample, detected, pickedLook:false, faces, animation,
+      bodyPose, bodyReference:source, bodyFrameIndex:animation?.fitFrameIndex || 0,
+      useFacePaint:!bodyOnly, useBodyArt:bodyOnly};
     activeFace = faces[0];
+    syncLayers();
     gifPaused = matchMedia('(prefers-reduced-motion: reduce)').matches;
     updateGifControls();
     photo.width = source.naturalWidth || source.width;
@@ -414,10 +434,6 @@
     }
     setPortrait(source, anchors, name, isSample, detected, baseSizes, faces, animation, bodyPose);
     displayLook();
-    el('look-intro').textContent = bodyPose ? 'Pick a look for your body art.' :
-      animation?.kind === 'video' ? 'Pick a look to fit the face in your clip.' :
-      animation ? 'Pick a look to fit the first frame.' : isSample ? 'Pick a look to check the fit.' :
-      (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
     el('place').classList.remove('fit-suggested');
     el('filename').textContent = name;
     el('filename').title = name;
@@ -425,7 +441,7 @@
     const mediaName = animation?.kind === 'video' ? 'Video' : animation ? 'GIF' : 'Photo';
     el('choose-next').textContent = mediaName + ' ready · Choose a look';
     el('drop-hint').hidden = !isSample;
-    el('placement-tip').textContent = bodyPose ? 'Body art fitted to the pose.' : isSample ? 'Move or resize the paint.' :
+    el('placement-tip').textContent = isSample ? 'Move or resize the paint.' :
       (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
         'Place the four points to paint a face.');
     el('notice').textContent = '';
@@ -471,7 +487,7 @@
     }
   }
 
-  async function findBodyArt(source, animation, fit, signal) {
+  async function findBodyOnlyFit(source, animation, fit, signal) {
     if (fit.faces?.length) return;
     el('notice').textContent = 'Checking for a body pose…';
     let timer;
@@ -517,6 +533,48 @@
     }
   }
 
+  // Face paint is ready while the optional pose model loads. A new upload or a
+  // manual refit can replace this portrait before the pose finishes.
+  async function offerBodyArt(portrait) {
+    const id = loadId;
+    const signal = opening?.signal;
+    const {source, animation, faces} = portrait;
+    const anatomicalFit = face => portrait.detected ? face.guideAnchors : face.anchors;
+    const anchors = faces.map(anatomicalFit);
+    const isCurrent = () => current === portrait && id === loadId && !signal?.aborted &&
+      faces.every((face, i) => anatomicalFit(face) === anchors[i]);
+    function offer(pose, reference, index) {
+      if (!pose || !isCurrent()) return;
+      portrait.bodyPose = pose;
+      portrait.bodyReference = reference;
+      portrait.bodyFrameIndex = index;
+      syncLayers();
+    }
+    try {
+      await loadAnimationScript('body-art.js');
+      if (!isCurrent()) return;
+      const pose = await window.ClownBodyArt.detect(source, {faces:anchors});
+      const referenceIndex = animation?.fitFrameIndex || 0;
+      if (!isCurrent()) return;
+      if (pose) return offer(pose, source, referenceIndex);
+      if (!animation || faces.length !== 1 || animation.frameCount < 2) return;
+      // Videos support seeking. GIFs composite in order, so bound background
+      // decoding while checking whether a close-up opens out to show a torso.
+      const last = animation.kind === 'video' ? animation.frameCount - 1 : Math.min(animation.frameCount - 1, 96);
+      const probes = [...new Set([Math.round(last / 4), Math.round(last / 2), last])].filter(i => i !== referenceIndex);
+      for await (const {canvas, index} of animation.frames(signal, probes)) {
+        if (!isCurrent() || index > last) return;
+        if (!probes.includes(index)) continue;
+        const visible = await window.ClownMesh.detect(canvas, 'FRAME');
+        if (visible.length !== 1) continue;
+        const pose = await window.ClownBodyArt.detect(canvas, {faces:[visible[0].anchors]});
+        if (pose && isCurrent()) return offer(pose, snapshot(canvas), index);
+      }
+    } catch {
+      // Face painting and the four placement points work without a pose model.
+    }
+  }
+
   async function upload(file) {
     if (!file) return;
     const signal = beginOpening('Opening your file…');
@@ -533,7 +591,7 @@
         ? await window.ClownPhoto.fitVideo(animation, signal)
         : await window.ClownPhoto.fit(source);
       signal.throwIfAborted();
-      await findBodyArt(source, animation, fit, signal);
+      await findBodyOnlyFit(source, animation, fit, signal);
       signal.throwIfAborted();
       if (animation?.kind === 'video') {
         animation.fitFrameIndex = fit.fitFrameIndex;
@@ -541,6 +599,7 @@
       }
       showPhoto(fit.poster || source, fit.anchors, file.name || 'Your portrait', false,
         fit.detected === true, fit.sizes, fit.faces, animation, fit.bodyPose);
+      if (fit.detected && !fit.bodyPose) offerBodyArt(current);
     } catch (error) {
       if (!signal.aborted) el('notice').textContent = error.message || 'Couldn’t open that file. Try another photo, GIF, or short video.';
     } finally {
@@ -586,16 +645,22 @@
       current.faces.length + (playing ? ' · Pause the GIF to switch faces.' : ' · Tap a face to switch.');
     if (el('group-hint').textContent !== hint) el('group-hint').textContent = hint;
   }
-  function displayLook() {
-    el('art-mode').hidden = !current.bodyPose;
-    el('art-mode').textContent = current.useBodyArt ? 'Use face paint' : 'Use body art';
-    el('place').hidden = current.useBodyArt;
-    if (current.bodyPose) {
-      el('look-intro').textContent = current.useBodyArt ? 'Pick a look for your body art.' :
-        activeFace.manuallyPlaced ? 'Pick a look to use this fit.' : 'Pick a look, then mark the eyes, nose, and mouth.';
-      el('placement-tip').textContent = current.useBodyArt ? 'Body art fitted to the pose.' :
-        activeFace.manuallyPlaced ? 'Move or resize the paint.' : 'Place the four points to paint a face.';
+  function syncLayers() {
+    el('face-paint').checked = current.useFacePaint;
+    el('body-art').checked = current.useBodyArt;
+    el('body-art-control').hidden = !current.bodyPose;
+    const person = el('body-person');
+    person.hidden = current.faces.length < 2 || current.bodyPose?.faceIndex === undefined;
+    person.textContent = person.hidden ? '' : '· Face ' + (current.bodyPose.faceIndex + 1);
+    el('placement-section').hidden = !current.useFacePaint;
+    if (!current.pickedLook) {
+      const hint = !current.useFacePaint ? (current.useBodyArt ? 'Pick a look for your body art.' : 'Select a paint layer to try a look.') :
+        hasFaceFit() ? 'Pick a look to check the fit.' : 'Pick a look, then mark the eyes, nose, and mouth.';
+      el('look-intro').textContent = hint;
     }
+  }
+
+  function displayLook() {
     if (current.faces.length > 1) updateGroupHint(!gifPreview.hidden);
     for (const card of styleCards) card.setAttribute('aria-pressed', String(card.dataset.look === look));
     el('look-intro').hidden = current.pickedLook;
@@ -603,12 +668,22 @@
     el('file-types').hidden = !el('choose-next').hidden;
   }
 
-  el('art-mode').addEventListener('click', event => {
-    if (!current?.bodyPose) return;
-    current.useBodyArt = !current.useBodyArt;
-    displayLook();
+  el('face-paint').addEventListener('change', async event => {
+    const enabled = event.currentTarget.checked;
+    const id = loadId;
+    if (!await portraitReady() || id !== loadId) return;
+    current.useFacePaint = enabled;
+    syncLayers();
     compare(true);
-    if (!current.useBodyArt && !activeFace.manuallyPlaced) openPlacement(event.detail === 0, event.currentTarget);
+    const toggle = el('face-paint');
+    if (enabled && !hasFaceFit()) openPlacement(toggle.matches(':focus-visible'), toggle);
+  });
+
+  el('body-art').addEventListener('change', event => {
+    if (!current?.bodyPose) return;
+    current.useBodyArt = event.currentTarget.checked;
+    syncLayers();
+    compare(true);
   });
 
   for (const card of styleCards) {
@@ -620,7 +695,7 @@
       look = activeFace.look = card.dataset.look;
       displayLook();
       compare(true);
-      if (current.useBodyArt) return;
+      if (!current.useFacePaint) return;
       if (firstPick) openPlacement(event.detail === 0, card);
       else {
         el('place').classList.add('fit-suggested');
@@ -903,6 +978,7 @@
     activeFace.baseSizes = draftBaseSizes;
     activeFace.adjustments = draftAdjustments;
     activeFace.manuallyPlaced = true;
+    if (!current.bodyPose && !current.detected && !current.isSample) offerBodyArt(current);
     if (!current.pickedLook) el('look-intro').textContent = 'Pick a look to use this fit.';
     el('placement-tip').textContent = 'Fit saved.';
     fitDialog.close();
@@ -911,9 +987,9 @@
   el('fit-cancel').addEventListener('click', () => fitDialog.close());
   fitDialog.addEventListener('close', () => {
     if (fitDialog.open) return;
-    if (placementTrigger === el('art-mode') && current?.bodyPose && !activeFace.manuallyPlaced) {
-      current.useBodyArt = true;
-      displayLook();
+    if (placementTrigger === el('face-paint') && !hasFaceFit()) {
+      current.useFacePaint = false;
+      syncLayers();
       compare(true);
     }
     const active = document.activeElement;
@@ -974,8 +1050,9 @@
 
   function exportName() {
     const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
-    return base + '-' + (originalPrint() ? 'original' : current.faces.length > 1 ? 'group' : look) +
-      (after && current.useBodyArt ? '-body-art' : '');
+    if (originalPrint()) return base + '-original';
+    const style = current.useFacePaint && current.faces.length > 1 ? 'group' : current.useBodyArt ? bodyWearer().look : look;
+    return base + '-' + style + (current.useBodyArt ? (current.useFacePaint ? '-face-and-body' : '-body-art') : '');
   }
 
   async function exportMovie() {
@@ -990,14 +1067,14 @@
     try {
       if (!gifJob?.blob) clearGifJob();
       draw();
-      const options = renderOptions(signal);
+      const timeline = animation.movieTimeline();
+      const options = renderOptions(signal, timeline);
       el('export-video').disabled = true;
       updateGifControls();
       el('download-close').setAttribute('aria-label', 'Cancel video export');
       status.textContent = 'Preparing MP4…';
       await loadAnimationScript('mp4-export.js');
       signal.throwIfAborted();
-      const timeline = animation.movieTimeline();
       const blob = await window.ClownMp4.exportVideo({
         file:animation.file, duration:timeline.duration, frameCount:timeline.frameCount, signal,
         frames:window.ClownGifRender.renderFrames(timeline, options, true),

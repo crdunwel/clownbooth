@@ -8,7 +8,7 @@ For an uploaded GIF, choose a look and fit the makeup on the first frame. The bo
 
 Upload an MP4, MOV, or WebM that your browser can play, up to 15 seconds long. The makeup follows the face, even if it appears after the opening frame. Choose **Download video** or **Save video**, then **MP4 video** to keep the original sound, or **Animated GIF** for a silent loop. MP4 exports run at up to 24 frames per second and GIFs at up to 12. MP4 export requires a supported browser video encoder.
 
-When face detection misses, the booth checks for a clearly visible torso with the face cropped out or turned away. Each of the nine looks has a matching body design. Change the look or intensity as usual, or select **Use face paint** to place the four points yourself. An uncertain fit leaves the image unpainted until you mark a face.
+Face paint starts on for portraits. When the booth can fit a torso, the **Face paint** and **Body art** checkboxes let you wear either layer or both. Each of the nine looks has a matching body design. If the face is cropped out or turned away and the torso is clear, the booth starts with body art. You can still switch on face paint and place the four points by hand.
 
 On iPhone and iPad, open the image’s save options and choose **Save Image** or **Save Video** when offered. On Android, available photo apps depend on the installed share targets. The mobile preview also supports touching and holding the image or downloading the original file.
 
