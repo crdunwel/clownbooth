@@ -1,4 +1,4 @@
-Clown Booth dense face geometry and shared vision runtime
+Clown Booth landmark models and shared vision runtime
 =====================================================
 
 MediaPipe Tasks Vision 0.10.21, Google LLC / The MediaPipe Authors.
@@ -12,8 +12,8 @@ package/vision_bundle.mjs                    -> vision.mjs
 package/wasm/vision_wasm_nosimd_internal.js  -> vision-loader.js
 package/wasm/vision_wasm_nosimd_internal.wasm -> vision.wasm
 
-The single baseline WebAssembly runtime is shared by the face and sticker
-tasks. Clown Booth supplies explicit local asset URLs and uses CPU inference.
+The single baseline WebAssembly runtime is shared by the face, body, and
+sticker tasks. Clown Booth supplies explicit local asset URLs and uses CPU inference.
 
 MediaPipe Face Landmarker, float16 v1, Google / LiteRT Community.
 Publisher model card and weights license (Apache License 2.0):
@@ -36,6 +36,13 @@ ClownMesh.detect() on the included 1000 x 1000 assets/portrait.webp, take
 the first mesh, quantize its x,y,z values to signed eighth-pixels, then
 encode the little-endian int16 triples in base64. See assets/credits.txt
 for the original public-domain Library of Congress / Bain portrait.
+
+MediaPipe Pose Landmarker Lite, float16 v1, Google / The MediaPipe Authors.
+Unmodified model bundle used for on-device body art placement:
+https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
+SHA-256 59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
+Model card (Apache License, Version 2.0):
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20BlazePose%20GHUM%203D.pdf
 
 The Apache License, Version 2.0 follows.
 

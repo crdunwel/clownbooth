@@ -3,6 +3,7 @@
 
   const features = ['leftEye', 'rightEye', 'nose', 'mouth'];
   const trackingCache = new WeakMap();
+  const poseCache = new WeakMap();
   const span = ({leftEye, rightEye}) => Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y);
 
   function surface(width, height, read = false) {
@@ -88,6 +89,120 @@
     return {anchors:Object.fromEntries(features.map(k => [k,{x:anchors[k].x+dx,y:anchors[k].y+dy}])), matched:true};
   }
 
+  function grayscale(canvas, small) {
+    const {width, height} = small.canvas;
+    small.drawImage(canvas, 0, 0, width, height);
+    const rgba = small.getImageData(0, 0, width, height).data;
+    const gray = new Uint8Array(width * height);
+    for (let i = 0; i < gray.length; i++) {
+      const p = i * 4;
+      gray[i] = (rgba[p]*0.299 + rgba[p+1]*0.587 + rgba[p+2]*0.114) * rgba[p+3]/255;
+    }
+    return gray;
+  }
+
+  function bodyTracker(source, body) {
+    // A strong fit on a later video frame can also seed earlier frames. Only
+    // transfer it when multiple parts of the torso agree on their movement.
+    const ratio = Math.min(1, 224 / Math.max(source.width, source.height));
+    const w = Math.max(1, Math.round(source.width * ratio)), h = Math.max(1, Math.round(source.height * ratio));
+    const sx = w / source.width, sy = h / source.height;
+    const small = surface(w, h, true);
+    small.globalCompositeOperation = 'copy';
+    let cache = poseCache.get(source);
+    if (!cache || cache.pose !== body.pose) {
+      cache = {pose:body.pose, frames:new Map()};
+      poseCache.set(source, cache);
+    }
+    const complete = cache.frames.size === source.frameCount;
+
+    function bodyPixels(canvas) {
+      // Video decoders sample fractional-pixel translations differently. Filter
+      // high-frequency edges before checking independent body regions.
+      const pixels = grayscale(canvas, small);
+      const filtered = pixels.slice();
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+        const i = y*w+x;
+        filtered[i] = (4*pixels[i] + 2*(pixels[i-1] + pixels[i+1] + pixels[i-w] + pixels[i+w]) +
+          pixels[i-w-1] + pixels[i-w+1] + pixels[i+w-1] + pixels[i+w+1])/16;
+      }
+      return filtered;
+    }
+
+    // Reject a coincidental match against a new scene or newly visible head.
+    // Compare a wider area than the small, high-contrast motion patches.
+    function similar(before, after, x, y, shift, radius) {
+      let n = 0, error = 0;
+      for (let j = -radius; j <= radius; j += 2) for (let i = -radius; i <= radius; i += 2) {
+        const px = Math.round(x) + i, py = Math.round(y) + j;
+        const qx = px + shift.x, qy = py + shift.y;
+        if (Math.min(px, py, qx, qy) < 0 || Math.max(px,qx) >= w || Math.max(py,qy) >= h) continue;
+        error += Math.abs(before[py*w+px] - after[qy*w+qx]);
+        n++;
+      }
+      return n >= 9 && error/n <= 13;
+    }
+    function translated(template, next) {
+      const {pose, pixels} = template;
+      const dx = pose.hip.x - pose.shoulder.x, dy = pose.hip.y - pose.shoulder.y;
+      const length = Math.hypot(dx, dy);
+      const samples = [];
+      for (const along of [0.04, 0.35, 0.68, 0.94]) for (const side of [-0.33, 0, 0.33]) {
+        samples.push({x:(pose.shoulder.x + along*dx + side*pose.span*dy/length)*sx,
+          y:(pose.shoulder.y + along*dy - side*pose.span*dx/length)*sy});
+      }
+      const radius = Math.min(20, Math.max(7, Math.round(pose.span*sx*0.55)));
+      const offsets = samples.map(p => patchMotion(pixels, next, w, h, p, radius)).filter(Boolean);
+      const matches = offsets.map(a => offsets.filter(b => Math.hypot(a.x-b.x, a.y-b.y) <= 2))
+        .sort((a,b) => b.length-a.length)[0];
+      if (!matches || matches.length < Math.max(4, offsets.length*0.6)) return null;
+      const shift = {x:Math.round(matches.reduce((n,d) => n+d.x, 0)/matches.length),
+        y:Math.round(matches.reduce((n,d) => n+d.y, 0)/matches.length)};
+      if (samples.filter(p => similar(pixels, next, p.x, p.y, shift, 6)).length < 10) return null;
+      const move = p => p && ({x:p.x + shift.x/sx, y:p.y + shift.y/sy});
+      const facePoints = pose.facePoints.map(move);
+      if (pose.head) {
+        if (!similar(pixels, next, pose.head.x*sx, pose.head.y*sy, shift,
+            Math.max(5, Math.min(28, Math.round(pose.span*sx*0.35))))) return null;
+      } else if (!(['x','y'].some(axis => facePoints.every(p => p[axis] < 0) ||
+          facePoints.every(p => p[axis] > (axis === 'x' ? source.width : source.height))))) return null;
+      const arms = pose.arms.map(arm => arm.map(p => p && similar(pixels, next, p.x*sx, p.y*sy, shift, 5) ? move(p) : null));
+      return {...pose, facePoints, head:move(pose.head), shoulder:move(pose.shoulder), hip:move(pose.hip),
+        arms:arms.map(arm => arm[0] ? arm : [null, null, null])};
+    }
+
+    const reference = complete ? null : {pose:body.pose, pixels:bodyPixels(body.reference || source.poster)};
+    let last;
+    return async (canvas, index, signal) => {
+      if (complete) return cache.frames.get(index);
+      const pixels = bodyPixels(canvas);
+      let pose = cache.frames.get(index);
+      if (!cache.frames.has(index)) {
+        let detectorFailed = false;
+        if (index === (source.fitFrameIndex ?? 0)) pose = body.pose;
+        else {
+          pose = null;
+          try {
+            if (!(await window.ClownMesh.detect(canvas, 'FRAME')).length) {
+              signal.throwIfAborted();
+              // Re-anchor periodically so small changes cannot accumulate into
+              // a track on a completely different subject or background.
+              pose = (last && index % 12 !== 0 && translated(last, pixels)) ||
+                translated(reference, pixels) || await window.ClownBodyArt.detect(canvas);
+            }
+          } catch {
+            detectorFailed = true;
+            signal.throwIfAborted();
+          }
+        }
+        signal.throwIfAborted();
+        if (!detectorFailed) cache.frames.set(index, pose);
+      }
+      last = pose ? {pose, pixels} : null;
+      return pose;
+    };
+  }
+
   function packMesh(face) {
     const data = new Float32Array(face.mesh.length*3);
     face.mesh.forEach((p,i) => { data[3*i]=p.x; data[3*i+1]=p.y; data[3*i+2]=p.z; });
@@ -131,13 +246,7 @@
 
     async function follow(canvas,index,signal) {
       if (allCached) return cache.frames[index];
-      small.drawImage(canvas,0,0,w,h);
-      const rgba = small.getImageData(0,0,w,h).data;
-      const gray = new Uint8Array(w*h);
-      for (let i=0; i<gray.length; i++) {
-        const p=i*4;
-        gray[i] = (rgba[p]*.299 + rgba[p+1]*.587 + rgba[p+2]*.114)*rgba[p+3]/255;
-      }
+      const gray = grayscale(canvas, small);
       let tracks = cache.frames[index];
       if (!tracks && index === referenceIndex && !searchForFace) {
         tracks = bases.map(anchors => ({anchors, visible:true}));
@@ -183,12 +292,14 @@
     return {bases, follow};
   }
 
-  async function encode(source, {frame, photoRect, faces, signal, onFrame}) {
+  async function* renderFrames(source, {frame, photoRect, faces, body, signal}, movie = false) {
     signal.throwIfAborted();
-    // Cap aggregate work as well as single-frame size. Keep every source frame.
-    const scale = Math.min(1, 640/Math.max(frame.width,frame.height),
+    // GIF palettes are expensive on long clips. MP4 encodes full-color,
+    // even-sized frames at the editor's working resolution.
+    const scale = movie ? 1 : Math.min(1, 640/Math.max(frame.width,frame.height),
       Math.sqrt(32_000_000/(frame.width*frame.height*source.frameCount)));
-    const output = surface(Math.max(1,Math.round(frame.width*scale)), Math.max(1,Math.round(frame.height*scale)),true);
+    const dimension = n => movie ? Math.max(2, 2*Math.round(n/2)) : Math.max(1, Math.round(n*scale));
+    const output = surface(dimension(frame.width), dimension(frame.height), true);
     const sx = output.canvas.width/frame.width, sy = output.canvas.height/frame.height;
     const x = Math.round(photoRect.x*sx), y = Math.round(photoRect.y*sy);
     const w = Math.max(1,Math.round((photoRect.x+photoRect.width)*sx)-x);
@@ -208,19 +319,18 @@
       return {...face,sizes};
     });
     const motion = styles.length ? tracker(source,styles) : null;
-    const iterator = source.frames(signal)[Symbol.asyncIterator]();
-
-    async function next(index) {
+    const followBody = body && bodyTracker(source, body);
+    for await (const {canvas, delay, index} of source.frames(signal)) {
       signal.throwIfAborted();
-      const {value,done} = await iterator.next();
-      signal.throwIfAborted();
-      if (done || value.index !== index) throw Error('The GIF ended before the expected frame.');
-      const {canvas,delay} = value;
       paint.resetTransform();
       paint.clearRect(0,0,w,h);
       paint.scale(w/source.width,h/source.height);
       paint.drawImage(canvas,0,0);
-      if (motion) {
+      if (body) {
+        const pose = await followBody(canvas, index, signal);
+        signal.throwIfAborted();
+        if (pose) window.ClownBodyArt.draw(paint, pose, body.look, body.intensity);
+      } else if (motion) {
         const tracks = await motion.follow(canvas,index,signal);
         signal.throwIfAborted();
         for (let i=styles.length-1; i>=0; i--) {
@@ -233,15 +343,24 @@
       }
       output.fillRect(x,y,w,h);
       output.drawImage(paint.canvas,x,y,w,h);
-      return {canvas:output.canvas,delay};
-    }
-    try {
-      return await window.ClownPrintEffects.encodeFrames({frameCount:source.frameCount, repeat:source.repeat,
-        localPalette:true, signal, onFrame, next});
-    } finally {
-      await iterator.return?.();
+      yield {canvas:output.canvas,delay};
     }
   }
 
-  window.ClownGifRender = {encode};
+  async function encode(source, options) {
+    const frames = renderFrames(source, options);
+    try {
+      return await window.ClownPrintEffects.encodeFrames({frameCount:source.frameCount, repeat:source.repeat,
+        localPalette:true, signal:options.signal, onFrame:options.onFrame,
+        async next() {
+          const {value, done} = await frames.next();
+          if (done) throw Error('The animation ended before the expected frame.');
+          return value;
+        }});
+    } finally {
+      await frames.return();
+    }
+  }
+
+  window.ClownGifRender = {encode, renderFrames};
 })();

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Clown Booth – Free Clown Makeup Photo Editor</title>
-  <meta name="description" content="Add clown makeup to photos, GIFs and short videos. Track the face, adjust the paint, and save your framed portrait or animated GIF on your device.">
+  <meta name="description" content="Add clown makeup or body art to photos, GIFs and short videos. Save a framed print, animated GIF, or MP4 with the original audio. All editing runs on your device.">
   <link rel="canonical" href="https://clownbooth.com/">
   <link rel="preload" href="assets/classic-print.webp" as="image" type="image/webp" fetchpriority="high">
   <meta name="theme-color" content="#faf7ee">
@@ -43,7 +43,7 @@
         "@type": "WebApplication", "@id": "https://clownbooth.com/#editor",
         "name": "Clown Booth", "url": "https://clownbooth.com/",
         "isPartOf": {"@id": "https://clownbooth.com/#website"},
-        "description": "An on-device clown photo booth with nine makeup looks, face-tracked video-to-GIF export, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
+        "description": "An on-device clown photo booth with nine makeup looks, face tracking, pose-fitted body art, MP4 export with sound, animated GIFs, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
         "applicationCategory": "MultimediaApplication", "operatingSystem": "Any",
         "browserRequirements": "Requires JavaScript and HTML canvas to edit photos.",
         "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -146,6 +146,7 @@
         </div>
         <div class="placement-section"><button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
           <p id="placement-tip" role="status" aria-live="polite">Move or resize the paint.</p>
+          <button id="art-mode" type="button" class="text-button" data-editor-control hidden>Use face paint</button>
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
@@ -159,9 +160,12 @@
   <dialog id="download-options" aria-labelledby="download-title">
     <div class="download-inner">
       <div class="download-heading"><h2 id="download-title">Take it home</h2><button type="button" id="download-close" aria-label="Close downloads">×</button></div>
+      <button type="button" class="export-option" id="export-video" data-export="video" hidden>MP4 video <span>Original audio</span></button>
+      <button type="button" class="export-option" id="export-gif" data-export="gif" hidden>Animated GIF <span id="export-gif-detail">Silent loop</span></button>
       <button type="button" class="export-option" data-export="print">Framed portrait <span>PNG</span></button>
       <button type="button" class="export-option" data-export="sticker">Clown sticker <span>Transparent PNG</span></button>
       <button type="button" class="export-option" data-export="animate">Moving Polaroid <span>Looping GIF</span></button>
+      <p id="export-status" class="notice" role="status"></p>
     </div>
   </dialog>
 <dialog id="camera-dialog" aria-labelledby="camera-title">
@@ -229,6 +233,7 @@
         <button type="button" id="save-media-close" aria-label="Close save options">×</button>
       </div>
       <img id="save-media-preview" alt="Your finished Clown Booth image">
+      <video id="save-media-video" aria-label="Your edited Clown Booth video" controls playsinline hidden></video>
       <p id="save-media-help"></p>
       <div class="save-media-actions">
         <button type="button" id="save-media-share" class="button primary" hidden>Open share sheet</button>
@@ -263,7 +268,7 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo, GIF, or video up to 15 seconds long and pick a look. For videos, use an MP4, MOV, or WebM that plays in your browser. The makeup follows the face through the clip. Choose <strong>Download GIF</strong> or <strong>Save GIF</strong> for a silent loop.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. In a group shot, tap a face to edit it. Open <strong>Tools</strong> to place the points by hand or adjust rotation.</p><p>Choose <strong>Done</strong> to keep the fit. For still photos, download a print, sticker, or moving Polaroid. Open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo, GIF, or video up to 15 seconds long and pick a look. For videos, use an MP4, MOV, or WebM that plays in your browser. Save your edited video as an MP4 with its sound or as a silent GIF. When the face is out of view, the booth can fit body art to the torso and arms.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. In a group shot, tap a face to edit it. Open <strong>Tools</strong> to place the points by hand or adjust rotation.</p><p>Choose <strong>Done</strong> to keep the fit. For still photos, download a print, sticker, or moving Polaroid. Open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span>
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>

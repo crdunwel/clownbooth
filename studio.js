@@ -45,6 +45,7 @@
   const gifPlay = el('gif-play');
   const animationScripts = new Map();
   let gifJob = null;
+  let movieJob = null;
   let gifPaused = false;
   let selectedPoints = [];
   let cursor = null;
@@ -87,7 +88,9 @@
     ctx.save();
     ctx.scale(canvas.width / photo.width, canvas.height / photo.height);
     ctx.drawImage(current.source, 0, 0, photo.width, photo.height);
-    if (anchors) {
+    if (anchors && current.useBodyArt) {
+      window.ClownBodyArt.draw(ctx, current.bodyPose, look, activeFace.intensity / 100);
+    } else if (anchors) {
       // Paint smaller faces first so the foreground face wins any overlap.
       for (let i = current.faces.length - 1; i >= 0; i--) {
         const face = current.faces[i];
@@ -192,13 +195,15 @@
 
   function updateGifControls() {
     const exportsGif = Boolean(current?.animation);
+    const isVideo = current?.animation?.kind === 'video';
     const ready = Boolean(gifJob?.blob);
     const busy = el('preview').getAttribute('aria-busy') === 'true';
     const canPlay = ready && current.animation.frameCount > 1;
     const playing = canPlay && !gifPaused && !fitDialog.open;
-    gifPlay.hidden = !canPlay;
-    gifPlay.disabled = busy;
-    gifPlay.textContent = playing ? 'Pause GIF' : 'Play GIF';
+    const preparing = isVideo && !ready && !gifJob?.failed;
+    gifPlay.hidden = !canPlay && !preparing && !(isVideo && gifJob?.failed);
+    gifPlay.disabled = busy || preparing;
+    gifPlay.textContent = preparing ? 'Preparing preview…' : gifJob?.failed ? 'Retry preview' : playing ? 'Pause GIF' : 'Play GIF';
     gifPreview.hidden = !playing;
     if (playing) {
       if (!gifPreview.hasAttribute('src')) gifPreview.src = gifJob.url;
@@ -208,21 +213,28 @@
       print.removeAttribute('aria-hidden');
     }
     const save = el('save');
-    save.disabled = busy || (exportsGif && !ready && !gifJob?.failed);
-    el('save-label').textContent = exportsGif && gifJob?.failed ? 'Retry GIF' :
+    save.disabled = busy || (exportsGif && !isVideo && !ready && !gifJob?.failed);
+    el('save-label').textContent = isVideo ? (window.ClownSave.mobile ? 'Save video' : 'Download video') :
+      exportsGif && gifJob?.failed ? 'Retry GIF' :
       exportsGif && !ready ? (gifJob?.percent ? 'Preparing GIF · ' + gifJob.percent + '%' : 'Preparing GIF…') :
       (window.ClownSave.mobile ? 'Save ' : 'Download ') + (exportsGif ? 'GIF' : 'image');
-    if (!exportsGif || window.ClownSave.mobile) {
+    if (isVideo || !exportsGif || window.ClownSave.mobile) {
       save.setAttribute('aria-haspopup', 'dialog');
-      save.setAttribute('aria-controls', exportsGif ? 'save-media-dialog' : 'download-options');
+      save.setAttribute('aria-controls', exportsGif && !isVideo ? 'save-media-dialog' : 'download-options');
     } else {
       save.removeAttribute('aria-haspopup');
       save.removeAttribute('aria-controls');
     }
     if (exportsGif && current.faces.length > 1) updateGroupHint(playing);
+    if (isVideo) {
+      el('export-gif').disabled = !ready || Boolean(movieJob);
+      el('export-gif-detail').textContent = ready ? 'Silent loop' :
+        gifJob?.failed ? 'Preview unavailable' : 'Preparing ' + (gifJob?.percent || 0) + '%';
+    }
   }
 
   gifPlay.addEventListener('click', () => {
+    if (gifJob?.failed) return compare(after);
     gifPaused = !gifPaused;
     if (!gifPaused && gifJob?.blob) {
       // A fresh URL restarts even a GIF that has already finished its finite loops.
@@ -232,16 +244,23 @@
     updateGifControls();
   });
 
+  function renderOptions(signal) {
+    const body = after && current.useBodyArt ? {pose:current.bodyPose, reference:current.source, look, intensity:activeFace.intensity / 100} : null;
+    // A clip can acquire a face after the fitting pass. The video tracker
+    // keeps those early empty frames clean until it finds a subject.
+    const useFaces = after && !body && (hasFaceFit() || current.animation.kind === 'video');
+    return {frame:snapshot(print), photoRect:{...printImageRect}, faces:useFaces ? current.faces : [], body, signal};
+  }
+
   function prepareGif() {
-    if (!current.animation || gifJob || fitDialog.open || el('preview').getAttribute('aria-busy') === 'true') return;
+    if (!current.animation || gifJob || movieJob || fitDialog.open || el('preview').getAttribute('aria-busy') === 'true') return;
     const job = { controller: new AbortController() };
     gifJob = job;
     // Sliders update the poster immediately. Encode when the user settles on a look.
     job.timer = setTimeout(async () => {
       try {
         const blob = await window.ClownGifRender.encode(current.animation, {
-          frame: snapshot(print), photoRect: { ...printImageRect }, faces: after ? current.faces : [],
-          signal: job.controller.signal,
+          ...renderOptions(job.controller.signal),
           onFrame(done, total) {
             const percent = Math.floor(100 * done / total);
             if (gifJob === job && job.percent !== percent) {
@@ -263,10 +282,19 @@
     }, 200);
   }
 
+  function hasFaceFit() {
+    return current.isSample || current.detected || activeFace.manuallyPlaced;
+  }
+
+  function originalPrint() {
+    return !after || (!current.animation && !current.useBodyArt && !hasFaceFit());
+  }
+
   function draw() {
     if (!current) return;
-    renderPortrait(photo, after ? turnAnchors(activeFace.anchors, activeFace.rotation) : null);
-    const label = !after ? 'The Original' : current.faces.length > 1 ? 'The Whole Circus' : styles[look];
+    const showPaint = after && (current.useBodyArt || hasFaceFit());
+    renderPortrait(photo, showPaint ? turnAnchors(activeFace.anchors, activeFace.rotation) : null);
+    const label = originalPrint() ? 'The Original' : current.faces.length > 1 ? 'The Whole Circus' : styles[look];
     framePrint(label);
     print.hidden = false;
     el('sample-print').hidden = true;
@@ -294,7 +322,7 @@
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], animation = null) {
+  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], animation = null, bodyPose = null) {
     const looks = Object.keys(styles);
     const firstLook = looks.indexOf(look);
     const fallback = { anchors };
@@ -306,7 +334,7 @@
       manuallyPlaced: false
     }));
     clearGifJob();
-    current = { source, name, isSample, detected, pickedLook: false, faces, animation };
+    current = { source, name, isSample, detected, pickedLook: false, faces, animation, bodyPose, useBodyArt:Boolean(bodyPose) };
     activeFace = faces[0];
     gifPaused = matchMedia('(prefers-reduced-motion: reduce)').matches;
     updateGifControls();
@@ -379,14 +407,15 @@
     }
   }
 
-  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = [], animation = null) {
+  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = [], animation = null, bodyPose = null) {
     if (fitDialog.open) {
       placementTrigger = null;
       fitDialog.close();
     }
-    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces, animation);
+    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces, animation, bodyPose);
     displayLook();
-    el('look-intro').textContent = animation?.kind === 'video' ? 'Pick a look to fit the face in your clip.' :
+    el('look-intro').textContent = bodyPose ? 'Pick a look for your body art.' :
+      animation?.kind === 'video' ? 'Pick a look to fit the face in your clip.' :
       animation ? 'Pick a look to fit the first frame.' : isSample ? 'Pick a look to check the fit.' :
       (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
     el('place').classList.remove('fit-suggested');
@@ -396,9 +425,9 @@
     const mediaName = animation?.kind === 'video' ? 'Video' : animation ? 'GIF' : 'Photo';
     el('choose-next').textContent = mediaName + ' ready · Choose a look';
     el('drop-hint').hidden = !isSample;
-    el('placement-tip').textContent = isSample ? 'Move or resize the paint.' :
+    el('placement-tip').textContent = bodyPose ? 'Body art fitted to the pose.' : isSample ? 'Move or resize the paint.' :
       (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
-        'The booth couldn’t locate all four features. Use the guide to mark them.');
+        'Place the four points to paint a face.');
     el('notice').textContent = '';
     el('save-notice').textContent = '';
     compare(true);
@@ -413,6 +442,8 @@
 
   function beginOpening(message) {
     ++loadId;
+    if (downloads.open) downloads.close();
+    movieJob?.abort();
     opening?.abort();
     opening = new AbortController();
     if (gifJob && !gifJob.blob) clearGifJob();
@@ -440,6 +471,52 @@
     }
   }
 
+  async function findBodyArt(source, animation, fit, signal) {
+    if (fit.faces?.length) return;
+    el('notice').textContent = 'Checking for a body pose…';
+    let timer;
+    try {
+      // Keep manual placement available on connections where the model stalls.
+      const initial = loadAnimationScript('body-art.js').then(() => {
+        signal.throwIfAborted();
+        return window.ClownBodyArt.detect(fit.poster || source);
+      });
+      const pose = await Promise.race([initial, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Body placement timed out.')), 10000);
+      })]);
+      signal.throwIfAborted();
+      if (fit.detected) {
+        // The four-point fallback can mistake the back of a head for a face.
+        // Only override it when the verified rear-facing head is the same subject.
+        if (pose?.head && Math.hypot(fit.anchors.nose.x - pose.head.x, fit.anchors.nose.y - pose.head.y) < pose.span * 0.5) {
+          fit.bodyPose = pose;
+          fit.detected = false;
+        }
+        return;
+      }
+      fit.bodyPose = pose;
+      if (pose || animation?.kind !== 'video') return;
+      // An opening title or empty frame can precede a person in the shot.
+      const last = animation.frameCount - 1;
+      const probes = [...new Set([Math.round(last / 4), Math.round(last / 2), last])].filter(i => i > 0);
+      for await (const {canvas, index} of animation.frames(signal, probes)) {
+        const pose = await window.ClownBodyArt.detect(canvas);
+        signal.throwIfAborted();
+        if (pose) {
+          fit.bodyPose = pose;
+          fit.poster = snapshot(canvas);
+          fit.fitFrameIndex = index;
+          return;
+        }
+      }
+    } catch {
+      // Manual placement is still available when the optional model cannot load.
+      signal.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function upload(file) {
     if (!file) return;
     const signal = beginOpening('Opening your file…');
@@ -456,12 +533,14 @@
         ? await window.ClownPhoto.fitVideo(animation, signal)
         : await window.ClownPhoto.fit(source);
       signal.throwIfAborted();
+      await findBodyArt(source, animation, fit, signal);
+      signal.throwIfAborted();
       if (animation?.kind === 'video') {
         animation.fitFrameIndex = fit.fitFrameIndex;
         animation.fitDetected = fit.detected === true;
       }
       showPhoto(fit.poster || source, fit.anchors, file.name || 'Your portrait', false,
-        fit.detected === true, fit.sizes, fit.faces, animation);
+        fit.detected === true, fit.sizes, fit.faces, animation, fit.bodyPose);
     } catch (error) {
       if (!signal.aborted) el('notice').textContent = error.message || 'Couldn’t open that file. Try another photo, GIF, or short video.';
     } finally {
@@ -508,12 +587,29 @@
     if (el('group-hint').textContent !== hint) el('group-hint').textContent = hint;
   }
   function displayLook() {
+    el('art-mode').hidden = !current.bodyPose;
+    el('art-mode').textContent = current.useBodyArt ? 'Use face paint' : 'Use body art';
+    el('place').hidden = current.useBodyArt;
+    if (current.bodyPose) {
+      el('look-intro').textContent = current.useBodyArt ? 'Pick a look for your body art.' :
+        activeFace.manuallyPlaced ? 'Pick a look to use this fit.' : 'Pick a look, then mark the eyes, nose, and mouth.';
+      el('placement-tip').textContent = current.useBodyArt ? 'Body art fitted to the pose.' :
+        activeFace.manuallyPlaced ? 'Move or resize the paint.' : 'Place the four points to paint a face.';
+    }
     if (current.faces.length > 1) updateGroupHint(!gifPreview.hidden);
     for (const card of styleCards) card.setAttribute('aria-pressed', String(card.dataset.look === look));
     el('look-intro').hidden = current.pickedLook;
     el('choose-next').hidden = current.pickedLook || current.isSample;
     el('file-types').hidden = !el('choose-next').hidden;
   }
+
+  el('art-mode').addEventListener('click', event => {
+    if (!current?.bodyPose) return;
+    current.useBodyArt = !current.useBodyArt;
+    displayLook();
+    compare(true);
+    if (!current.useBodyArt && !activeFace.manuallyPlaced) openPlacement(event.detail === 0, event.currentTarget);
+  });
 
   for (const card of styleCards) {
     card.addEventListener('click', async event => {
@@ -524,6 +620,7 @@
       look = activeFace.look = card.dataset.look;
       displayLook();
       compare(true);
+      if (current.useBodyArt) return;
       if (firstPick) openPlacement(event.detail === 0, card);
       else {
         el('place').classList.add('fit-suggested');
@@ -730,14 +827,14 @@
     el('fit-surface').focus({ preventScroll: true });
   }
 
-  function openPlacement(keyboard, lookCard = null) {
+  function openPlacement(keyboard, trigger = el('place')) {
     if (document.querySelector('dialog[open]')) return;
-    placementTrigger = lookCard || el('place');
+    placementTrigger = trigger;
     // Establish the return target even in browsers that don't focus clicked buttons.
     placementTrigger.focus({ preventScroll: true });
     el('place').classList.remove('fit-suggested');
     el('placement-tip').textContent = 'Move or resize the paint.';
-    el('fit-cancel').textContent = lookCard ? 'Skip for now' : 'Cancel';
+    el('fit-cancel').textContent = trigger.hasAttribute('data-look') ? 'Skip for now' : 'Cancel';
     fitPhoto.width = photo.width;
     fitPhoto.height = photo.height;
     fitView.reset();
@@ -814,6 +911,11 @@
   el('fit-cancel').addEventListener('click', () => fitDialog.close());
   fitDialog.addEventListener('close', () => {
     if (fitDialog.open) return;
+    if (placementTrigger === el('art-mode') && current?.bodyPose && !activeFace.manuallyPlaced) {
+      current.useBodyArt = true;
+      displayLook();
+      compare(true);
+    }
     const active = document.activeElement;
     // The close event is queued. Respect focus that moved after the dialog closed.
     if (placementTrigger && (!active || active === document.body || fitDialog.contains(active)) &&
@@ -838,7 +940,16 @@
   const downloads = el('download-options');
   if (window.ClownSave.mobile) el('save-label').textContent = 'Save image';
   el('save').addEventListener('click', () => {
-    if (!current?.animation) return downloads.showModal();
+    const video = current?.animation?.kind === 'video';
+    if (!current?.animation || video) {
+      for (const option of downloads.querySelectorAll('[data-export]')) {
+        const videoOption = ['video', 'gif'].includes(option.dataset.export);
+        option.hidden = videoOption !== video;
+      }
+      el('export-status').textContent = '';
+      downloads.showModal();
+      return;
+    }
     if (gifJob?.failed) return compare(after);
     if (!gifJob?.blob) return;
     try {
@@ -847,7 +958,11 @@
       el('save-notice').textContent = 'Couldn’t save that GIF. Please try again.';
     }
   });
-  el('download-close').addEventListener('click', () => downloads.close());
+  el('download-close').addEventListener('click', () => {
+    movieJob?.abort();
+    downloads.close();
+  });
+  downloads.addEventListener('cancel', () => movieJob?.abort());
 
   function snapshot(source) {
     const copy = document.createElement('canvas');
@@ -859,12 +974,65 @@
 
   function exportName() {
     const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
-    return base + '-' + (!after ? 'original' : current.faces.length > 1 ? 'group' : look);
+    return base + '-' + (originalPrint() ? 'original' : current.faces.length > 1 ? 'group' : look) +
+      (after && current.useBodyArt ? '-body-art' : '');
+  }
+
+  async function exportMovie() {
+    if (movieJob || current?.animation?.kind !== 'video') return;
+    const job = new AbortController();
+    movieJob = job;
+    const {signal} = job;
+    const animation = current.animation;
+    const id = loadId;
+    const name = exportName() + '.mp4';
+    const status = el('export-status');
+    try {
+      if (!gifJob?.blob) clearGifJob();
+      draw();
+      const options = renderOptions(signal);
+      el('export-video').disabled = true;
+      updateGifControls();
+      el('download-close').setAttribute('aria-label', 'Cancel video export');
+      status.textContent = 'Preparing MP4…';
+      await loadAnimationScript('mp4-export.js');
+      signal.throwIfAborted();
+      const timeline = animation.movieTimeline();
+      const blob = await window.ClownMp4.exportVideo({
+        file:animation.file, duration:timeline.duration, frameCount:timeline.frameCount, signal,
+        frames:window.ClownGifRender.renderFrames(timeline, options, true),
+        onFrame(done, total) {
+          const text = 'Preparing MP4 · ' + Math.floor(100 * done / total) + '%';
+          if (status.textContent !== text) status.textContent = text;
+        },
+      });
+      if (signal.aborted || id !== loadId || !downloads.open) return;
+      downloads.close();
+      window.ClownSave.deliver(blob, name, el('save'));
+    } catch (error) {
+      if (!signal.aborted && id === loadId) {
+        (downloads.open ? status : el('save-notice')).textContent = error.message || 'Couldn’t export that MP4. Try again.';
+      }
+    } finally {
+      movieJob = null;
+      el('export-video').disabled = false;
+      el('download-close').setAttribute('aria-label', 'Close downloads');
+      updateGifControls();
+      if (current?.animation && !gifJob) queueDraw();
+    }
   }
 
   downloads.addEventListener('click', async event => {
     const kind = event.target.closest('button')?.dataset.export;
     if (!kind) return;
+    if (kind === 'video') return exportMovie();
+    if (kind === 'gif') {
+      if (!gifJob?.blob) return;
+      downloads.close();
+      try { window.ClownSave.deliver(gifJob.blob, exportName() + '.gif', el('save')); }
+      catch { el('save-notice').textContent = 'Couldn’t save that GIF. Try again.'; }
+      return;
+    }
     downloads.close();
     const id = loadId;
     if (!await portraitReady() || id !== loadId) return;

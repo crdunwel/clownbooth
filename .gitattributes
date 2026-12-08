@@ -5,4 +5,5 @@ assets/vision/*.mjs -diff linguist-vendored=true
 assets/vision/*.js -diff linguist-vendored=true
 assets/effects/tf.min.js -diff linguist-vendored=true
 assets/effects/gifenc.js -diff linguist-vendored=true
+assets/effects/mediabunny.min.mjs -diff linguist-vendored=true
 assets/effects/portrait-depth.json -diff linguist-generated=true

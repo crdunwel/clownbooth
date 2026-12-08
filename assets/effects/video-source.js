@@ -130,40 +130,55 @@
       closeVideo(first);
     }
     const {width, height} = poster;
-    const frameCount = Math.max(1, Math.floor(duration * samplesPerSecond + 0.000001));
-    // Round boundaries, not individual frame durations: GIF stores centiseconds.
-    const ticks = Math.max(1, Math.round(duration * 100));
-    const boundary = index => Math.round(index * ticks / frameCount);
-    const delays = Array.from({length:frameCount}, (_, i) => (boundary(i + 1) - boundary(i)) * 10);
+    function timeline(rate, gifTiming) {
+      const frameCount = Math.max(1, Math.floor(duration * rate + 0.000001));
+      // GIF stores centiseconds. Rounding the boundaries keeps the full runtime.
+      const ticks = Math.max(1, Math.round(duration * 100));
+      const boundary = i => gifTiming ? Math.round(i * ticks / frameCount) * 10 : i * duration * 1000 / frameCount;
+      const delays = Array.from({length:frameCount}, (_, i) => boundary(i + 1) - boundary(i));
+      const sampleTime = i => i === 0 ? 0 : (i + 0.5) * duration / frameCount;
 
-    async function* frames(signal, indices = delays.keys()) {
-      let video, image;
-      try {
-        for (const index of indices) {
-          signal?.throwIfAborted();
-          if (index === 0) {
-            yield {canvas:poster, index, delay:delays[index]};
-            continue;
+      async function* frames(signal, indices = delays.keys()) {
+        let video, image;
+        try {
+          for (const index of indices) {
+            signal?.throwIfAborted();
+            if (index === 0) {
+              yield {canvas:poster, index, delay:delays[index]};
+              continue;
+            }
+            if (!video) {
+              video = await openVideo(file, signal);
+              image = canvas(width, height);
+            }
+            const time = index === frameCount - 1 && lastTimestamp !== undefined
+              ? lastTimestamp : sampleTime(index);
+            await seek(video, time, signal);
+            const context = image.getContext('2d');
+            context.clearRect(0, 0, width, height);
+            context.drawImage(video, 0, 0, width, height);
+            yield {canvas:image, index, delay:delays[index]};
           }
-          if (!video) {
-            video = await openVideo(file, signal);
-            image = canvas(width, height);
-          }
-          // The center of the sample interval is stable across container timebases.
-          const time = index === frameCount - 1 && lastTimestamp !== undefined
-            ? lastTimestamp : (index + 0.5) * duration / frameCount;
-          await seek(video, time, signal);
-          const context = image.getContext('2d');
-          context.clearRect(0, 0, width, height);
-          context.drawImage(video, 0, 0, width, height);
-          yield {canvas:image, index, delay:delays[index]};
+        } finally {
+          if (video) closeVideo(video);
+          if (image) image.width = 0;
         }
-      } finally {
-        if (video) closeVideo(video);
-        if (image) image.width = 0;
       }
+      return {kind:'video', width, height, duration, frameCount, delays, repeat:0, poster, frames};
     }
-    return {kind:'video', width, height, duration, frameCount, delays, repeat:0, poster, frames};
+
+    const preview = timeline(samplesPerSecond, true);
+    let movie;
+    preview.file = file;
+    preview.movieTimeline = () => {
+      movie ??= timeline(24, false);
+      const reference = preview.fitFrameIndex || 0;
+      movie.fitFrameIndex = reference === 0 ? 0 : Math.min(movie.frameCount - 1,
+        Math.floor((reference + 0.5) * movie.frameCount / preview.frameCount));
+      movie.fitDetected = preview.fitDetected;
+      return movie;
+    };
+    return preview;
   }
 
   window.ClownVideoSource = {readVideoSource};
