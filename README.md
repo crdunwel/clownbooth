@@ -1,6 +1,6 @@
 # Clown Booth
 
-Turn a portrait into a clown in your browser. Upload a photo and the booth looks for the eyes, nose, and mouth. Choose a look to review the suggested placement. Drag any point, zoom in, or rotate the makeup. In group shots, the booth favors the largest face it finds. If it misses, a four-tap guide lets you place the makeup yourself. You can switch looks with the same placement and download the framed print as a PNG. Uploaded photos stay on your device.
+Upload a portrait and pick a clown look. The booth estimates placement and feature sizes on your device, follows head tilt, and adjusts the paint for partial side turns. Tap a dot to resize that feature or drag it into place. Choose Done to use the same fit across all six looks and download a framed PNG. Group shots favor the largest detected face. If the booth misses, you can place four points by hand.
 
 [Open Clown Booth](https://clownbooth.com/)
 

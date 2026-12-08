@@ -7,10 +7,6 @@
     underEye: new Path2D('M -.182 .087 Q -.01 .147 .168 .079 Q .186 .077 .164 .098 Q .057 .17 .011 .346 Q -.004 .38 -.016 .341 Q -.061 .183 -.177 .106 Q -.2 .083 -.182 .087 Z'),
     brow: new Path2D('M -.224 -.278 Q -.084 -.474 .085 -.39 Q .159 -.35 .184 -.3 Q .175 -.287 .141 -.314 Q -.017 -.447 -.172 -.285 Q -.225 -.23 -.224 -.278 Z'),
     tear: new Path2D('M 0 0 C -.009 .054 -.07 .128 -.068 .176 C -.064 .263 .077 .263 .068 .17 C .06 .123 .021 .065 0 0 Z'),
-    upperSmile: new Path2D('M -.582 -.181 C -.516 -.159 -.482 -.053 -.348 -.022 C -.22 .005 -.142 -.112 -.044 -.074 Q 0 -.046 .045 -.074 C .147 -.111 .223 .004 .35 -.023 C .468 -.046 .522 -.151 .58 -.182 C .542 -.072 .487 .038 .352 .044 C .213 .048 .137 -.035 .047 -.014 Q 0 .006 -.044 -.014 C -.142 -.037 -.218 .049 -.351 .044 C -.48 .045 -.552 -.07 -.582 -.181 Z'),
-    lowerSmile: new Path2D('M -.353 .033 C -.218 .063 -.156 .086 0 .089 C .159 .086 .237 .056 .35 .035 C .259 .10 .166 .166 .003 .168 C -.161 .166 -.265 .108 -.353 .033 Z'),
-    budUpper: new Path2D('M -.24 -.004 Q -.18 -.017 -.137 -.094 Q -.062 -.219 .003 -.102 Q .073 -.22 .143 -.086 Q .178 -.021 .237 -.004 Q .116 -.035 .044 -.02 Q 0 -.005 -.046 -.02 Q -.143 -.034 -.24 -.004 Z'),
-    budLower: new Path2D('M -.184 .033 Q .003 .109 .184 .032 Q .104 .16 .006 .202 Q -.093 .164 -.184 .033 Z'),
     star: new Path2D('M 0 -.28 L .064 -.078 .271 -.076 .106 .047 .164 .244 0 .128 -.164 .244 -.106 .047 -.271 -.076 -.064 -.078 Z'),
     maskTop: new Path2D('M -.34 0 L -.065 -.59 .388 -.035 Q .014 -.238 -.34 0 Z'),
     maskBottom: new Path2D('M -.34 0 Q .01 .208 .388 -.035 L .095 .497 Z'),
@@ -22,6 +18,49 @@
     petal: new Path2D('M -.045 .003 C -.052 -.084 -.107 -.187 -.055 -.26 C -.027 -.309 .009 -.333 .038 -.297 C .155 -.161 .059 -.087 .042 .008 Q 0 -.009 -.045 .003 Z'),
     petalVein: new Path2D('M -.012 -.047 Q -.018 -.167 .012 -.22 Q .016 -.131 .013 -.056 Z')
   };
+
+  // Absolute coordinate pairs let us project the lip curves as one continuous outline.
+  const lips = Object.fromEntries(Object.entries({
+    upperSmile: 'M -.582 -.181 C -.516 -.159 -.482 -.053 -.348 -.022 C -.22 .005 -.142 -.112 -.044 -.074 Q 0 -.046 .045 -.074 C .147 -.111 .223 .004 .35 -.023 C .468 -.046 .522 -.151 .58 -.182 C .542 -.072 .487 .038 .352 .044 C .213 .048 .137 -.035 .047 -.014 Q 0 .006 -.044 -.014 C -.142 -.037 -.218 .049 -.351 .044 C -.48 .045 -.552 -.07 -.582 -.181 Z',
+    lowerSmile: 'M -.353 .033 C -.218 .063 -.156 .086 0 .089 C .159 .086 .237 .056 .35 .035 C .259 .10 .166 .166 .003 .168 C -.161 .166 -.265 .108 -.353 .033 Z',
+    budUpper: 'M -.24 -.004 Q -.18 -.017 -.137 -.094 Q -.062 -.219 .003 -.102 Q .073 -.22 .143 -.086 Q .178 -.021 .237 -.004 Q .116 -.035 .044 -.02 Q 0 -.005 -.046 -.02 Q -.143 -.034 -.24 -.004 Z',
+    budLower: 'M -.184 .033 Q .003 .109 .184 .032 Q .104 .16 .006 .202 Q -.093 .164 -.184 .033 Z'
+  }).map(([name, outline]) => [name, { outline, flat: new Path2D(outline) }]));
+
+  function faceTurn(nose, mouth) {
+    // Four marks cannot distinguish pitch, expression and facial asymmetry.
+    // Use only lateral evidence in the eye frame, and taper off if the marks disagree.
+    if (nose.y <= 0 || mouth.y <= nose.y) return 0;
+    const direction = Math.sign(nose.x);
+    const tipOffset = Math.abs(nose.x);
+    const mouthSupport = direction * mouth.x;
+    const offset = 0.75 * tipOffset + 0.25 * Math.min(tipOffset, mouthSupport);
+    const strength = Math.max(0, Math.min(1, (offset - 0.09) / 0.29));
+    const agreement = Math.max(0, Math.min(1, (mouthSupport + 0.16) / 0.12));
+    return direction * strength * (1.3 - 0.3 * strength) * agreement;
+  }
+
+  function sideWidth(side, turn) {
+    // The side the nose points toward is the far side of the face.
+    const far = side * turn;
+    return 1 - far * (far > 0 ? 0.36 : 0.10);
+  }
+
+  function sizeFactor(value) {
+    return Number.isFinite(value) ? Math.max(0.4, Math.min(2, value)) : 1;
+  }
+
+  function projectLipX(x, turn) {
+    // A rounded absolute value keeps the derivative smooth through the fixed lip center.
+    return x * (1 - 0.09 * Math.abs(turn)) - 0.23 * turn * (Math.hypot(x, 0.065) - 0.065);
+  }
+
+  function lipPath(lip, turn) {
+    if (!turn) return lip.flat;
+    const outline = lip.outline.replace(/(-?[\d.]+)\s+(-?[\d.]+)/g,
+      (_, x, y) => projectLipX(Number(x), turn) + ' ' + y);
+    return new Path2D(outline);
+  }
 
   function pigment(ctx, path, color) {
     ctx.save();
@@ -52,44 +91,44 @@
     ctx.fill();
   }
 
-  function cheeks(ctx, nose, mouth, style) {
+  function cheeks(ctx, nose, mouth, style, turn, size) {
     const rose = [[0, 'rgba(211,39,55,.75)'], [.55, 'rgba(223,54,70,.45)'], [1, 'rgba(218,46,62,0)']];
     const ochre = [[0, 'rgba(209,91,31,.68)'], [.55, 'rgba(225,119,53,.45)'], [1, 'rgba(225,119,53,0)']];
     const golden = [[0, 'rgba(249,129,39,.76)'], [.55, 'rgba(247,145,38,.56)'], [1, 'rgba(255,154,52,0)']];
     for (const side of [-1, 1]) {
-      const x = (side * 0.5 + (nose.x + mouth.x) * 0.25) * 1.04;
+      const x = (side * 0.5 + (nose.x + mouth.x) * 0.25) * 1.04 - 0.075 * turn;
       const y = nose.y * 0.62 + mouth.y * 0.25;
+      ctx.save();
+      if (turn || size !== 1) {
+        ctx.translate(x, y);
+        ctx.scale(size * sideWidth(side, turn), size);
+        ctx.translate(-x, -y);
+      }
       if (style === 'harlequin') {
-        ctx.save();
         ctx.translate(x + side * 0.052, y);
         pigment(ctx, shapes.lozenge, side < 0 ? '#98263e' : '#39263c');
         ctx.translate(0.078 * side, 0.087);
         ctx.scale(0.65, 0.65);
         pigment(ctx, shapes.lozenge, side < 0 ? '#39263c' : '#98263e');
-        ctx.restore();
-        continue;
-      }
-      if (style === 'bubblegum') {
-        ctx.save();
+      } else if (style === 'bubblegum') {
         ctx.translate(x + side * 0.04, y);
         ctx.rotate(side * 0.23);
         pigment(ctx, shapes.heart, '#f24d8c');
         dab(ctx, -0.095, -0.071, 0.023, '#ffd7df');
-        ctx.restore();
-        continue;
+      } else {
+        const tone = style === 'sunburst' ? golden : style === 'rodeo' ? ochre : rose;
+        wash(ctx, x, y, 0.255, 0.195, tone);
+        if (style === 'sunburst') {
+          dab(ctx, x - side * 0.089, y + 0.003, 0.025, '#f5cd65');
+          dab(ctx, x + side * 0.019, y - 0.042, 0.030, '#f5cd65');
+          dab(ctx, x + side * 0.089, y + 0.042, 0.020, '#bb552a');
+        } else if (style === 'rodeo') {
+          dab(ctx, x - side * 0.063, y + 0.002, 0.020, '#97351e');
+          dab(ctx, x + side * 0.007, y - 0.046, 0.017, '#97351e');
+          dab(ctx, x + side * 0.064, y + 0.014, 0.018, '#97351e');
+        }
       }
-      const tone = style === 'sunburst' ? golden : style === 'rodeo' ? ochre : rose;
-      wash(ctx, x, y, 0.255, 0.195, tone);
-      if (style === 'sunburst') {
-        dab(ctx, x - side * 0.089, y + 0.003, 0.025, '#f5cd65');
-        dab(ctx, x + side * 0.019, y - 0.042, 0.030, '#f5cd65');
-        dab(ctx, x + side * 0.089, y + 0.042, 0.020, '#bb552a');
-      }
-      if (style === 'rodeo') {
-        dab(ctx, x - side * 0.063, y + 0.002, 0.020, '#97351e');
-        dab(ctx, x + side * 0.007, y - 0.046, 0.017, '#97351e');
-        dab(ctx, x + side * 0.064, y + 0.014, 0.018, '#97351e');
-      }
+      ctx.restore();
     }
   }
 
@@ -133,10 +172,10 @@
     }
   }
 
-  function paintEye(ctx, x, side, style) {
+  function paintEye(ctx, x, side, style, turn, size) {
     ctx.save();
     ctx.translate(x, 0);
-    ctx.scale(side, 1);
+    ctx.scale(side * sideWidth(side, turn) * size, size);
     if (style === 'classic') {
       pigment(ctx, shapes.eyePeak, '#087e93');
       pigment(ctx, shapes.underEye, '#178ea1');
@@ -165,7 +204,7 @@
     ctx.restore();
   }
 
-  function paintNose(ctx, nose, style) {
+  function paintNose(ctx, nose, style, size) {
     ctx.save();
     ctx.translate(nose.x, nose.y);
     const noses = {
@@ -175,7 +214,7 @@
       sunburst: [0.211, 0.166, '#ffc477', '#ff8c38', '#e25b25', '#b64125']
     };
     const [rx, ry, highlight, middle, shadow, edge] = noses[style] || [0.202, 0.173, '#ff7761', '#ed3d39', '#cc2534', '#a51d32'];
-    ctx.scale(rx, ry);
+    ctx.scale(rx * size, ry * size);
     const gradient = ctx.createRadialGradient(-0.25, -0.35, 0.02, -0.02, -0.07, 1.11);
     gradient.addColorStop(0, highlight);
     gradient.addColorStop(0.45, middle);
@@ -192,31 +231,32 @@
     ctx.restore();
   }
 
-  function paintMouth(ctx, mouth, style) {
+  function paintMouth(ctx, mouth, style, turn, size) {
     ctx.save();
     ctx.translate(mouth.x, mouth.y);
+    if (size !== 1) ctx.scale(size, size);
     if (style === 'pierrot' || style === 'harlequin') {
       const color = style === 'harlequin' ? '#a51f4c' : '#512f42';
       if (style === 'harlequin') ctx.scale(1.12, 1.05);
-      pigment(ctx, shapes.budUpper, color);
-      pigment(ctx, shapes.budLower, color);
+      pigment(ctx, lipPath(lips.budUpper, turn), color);
+      pigment(ctx, lipPath(lips.budLower, turn), color);
     } else {
       const colors = { rodeo: '#a93527', bubblegum: '#de4685', sunburst: '#cb4925' };
       const color = colors[style] || '#d02443';
       if (style === 'rodeo') ctx.scale(0.88, 0.84);
       if (style === 'bubblegum') ctx.scale(0.86, 1.05);
       if (style === 'sunburst') ctx.scale(1.07, 0.94);
-      pigment(ctx, shapes.upperSmile, color);
-      pigment(ctx, shapes.lowerSmile, color);
+      pigment(ctx, lipPath(lips.upperSmile, turn), color);
+      pigment(ctx, lipPath(lips.lowerSmile, turn), color);
       if (style === 'sunburst') {
-        dab(ctx, -0.567, -0.161, 0.043, '#e88a24');
-        dab(ctx, 0.567, -0.161, 0.043, '#e88a24');
+        dab(ctx, projectLipX(-0.567, turn), -0.161, 0.043, '#e88a24');
+        dab(ctx, projectLipX(0.567, turn), -0.161, 0.043, '#e88a24');
       }
     }
     ctx.restore();
   }
 
-  function draw(ctx, anchors, style = 'classic', intensity = 1) {
+  function draw(ctx, anchors, style = 'classic', intensity = 1, sizes = {}) {
     if (!anchors || !Number.isFinite(intensity) || intensity <= 0) return;
     const { leftEye, rightEye, nose, mouth } = anchors;
     if (![leftEye, rightEye, nose, mouth].every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return;
@@ -234,6 +274,7 @@
     }
     const localNose = toFace(nose);
     const localMouth = toFace(mouth);
+    const turn = faceTurn(localNose, localMouth);
     ctx.save();
     ctx.translate(center.x, center.y);
     ctx.transform(dx, dy, -dy, dx, 0, 0);
@@ -241,11 +282,11 @@
     const base = style === 'pierrot' ? 'rgba(255,248,231,.36)' : 'rgba(255,247,228,.12)';
     wash(ctx, localNose.x * 0.55, localMouth.y * 0.29, 0.97, Math.max(0.95, localMouth.y + 0.50),
       [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
-    if (style !== 'pierrot') cheeks(ctx, localNose, localMouth, style);
-    paintEye(ctx, -0.5, -1, style);
-    paintEye(ctx, 0.5, 1, style);
-    paintMouth(ctx, localMouth, style);
-    paintNose(ctx, localNose, style);
+    if (style !== 'pierrot') cheeks(ctx, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks));
+    paintEye(ctx, -0.5, -1, style, turn, sizeFactor(sizes?.leftEye));
+    paintEye(ctx, 0.5, 1, style, turn, sizeFactor(sizes?.rightEye));
+    paintMouth(ctx, localMouth, style, turn, sizeFactor(sizes?.mouth));
+    paintNose(ctx, localNose, style, sizeFactor(sizes?.nose));
     ctx.restore();
   }
 

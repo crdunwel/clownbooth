@@ -193,6 +193,101 @@
   }
 
   let detectorLoading;
+
+  // All patches use 96 pixels per eye separation, in a frame parallel to the
+  // eye line. This makes the measurements independent of image size and roll.
+  const patchWidth = 161, patchHeight = 65, pixelsPerSpan = 96;
+  const profiles = {
+    leftEye:  { radius: 42, y: 0, band: 9, reference: 11, width: 0.44 },
+    rightEye: { radius: 42, y: 0, band: 9, reference: 11, width: 0.44 },
+    nose:     { radius: 43, y: 4, band: 10, reference: 10, width: 0.34 },
+    mouth:    { radius: 71, y: 0, band: 15, reference: 13, width: 0.64 },
+  };
+
+  function featureWidth(data, config, isMouth) {
+    const { radius, y: offset, band, reference } = config;
+    const columns = [];
+    const rowBytes = patchWidth * 4;
+    const luma = i => data[i] * 0.30 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
+    const redness = i => data[i] - (data[i + 1] + data[i + 2]) / 2;
+    for (let x = -radius; x <= radius; x++) {
+      let strongest = 0;
+      for (let y = -band; y <= band; y++) {
+        const i = (Math.floor(patchHeight / 2) + offset + y) * rowBytes + (Math.floor(patchWidth / 2) + x) * 4;
+        const a = i - reference * rowBytes, b = i + reference * rowBytes;
+        if (data[i + 3] < 200 || data[a + 3] < 200 || data[b + 3] < 200) continue;
+        const skin = (luma(a) + luma(b)) / 2;
+        const valley = skin - luma(i);
+        const lip = isMouth ? Math.max(0, redness(i) - (redness(a) + redness(b)) / 2) : 0;
+        const ridge = (Math.max(valley, -valley * 0.35) + 0.6 * lip) / (32 + skin);
+        strongest = Math.max(strongest, ridge * (1 - 0.22 * Math.abs(y) / band));
+      }
+      columns.push(strongest);
+    }
+    // Subtract local background texture on each side. Measuring quantiles
+    // of the remaining contrast is less sensitive to a lone hair or freckle
+    // than using the first and last dark pixel.
+    const guard = Math.max(5, Math.round(radius * 0.22));
+    const average = values => values.reduce((n, v) => n + v, 0) / values.length;
+    const a = average(columns.slice(0, guard)), b = average(columns.slice(-guard));
+    const last = columns.length - 1;
+    const residual = columns.map((v, i) => v - (a * (last - i) + b * i) / last);
+    const peak = Math.max(...residual);
+    if (peak < 0.09) return null;
+    const weights = residual.map(v => Math.max(0, v - Math.max(0.035, peak * 0.16)));
+    const total = weights.reduce((n, v) => n + v, 0);
+    const leftMass = weights.slice(0, radius).reduce((n, v) => n + v, 0);
+    if (total <= 0 || leftMass < total * 0.13 || leftMass > total * 0.87) return null;
+    let sum = 0, lo = -1, hi = -1;
+    for (let i = 0; i <= last; i++) {
+      sum += weights[i];
+      if (lo < 0 && sum >= total * 0.07) lo = i;
+      if (sum >= total * 0.93) { hi = i; break; }
+    }
+    const ratio = (hi - lo) / (pixelsPerSpan * config.width);
+    if (lo < guard / 2 || hi > last - guard / 2 || ratio < 0.46 || ratio > 1.75) return null;
+    return { ratio, quality: Math.min(1, (peak - 0.09) / 0.16) };
+  }
+
+  function measureSizes(source, anchors) {
+    if (!source || !anchors || !Object.keys(profiles).every(name =>
+      Number.isFinite(anchors[name]?.x) && Number.isFinite(anchors[name]?.y))) return {};
+    const { leftEye, rightEye, nose } = anchors;
+    const dx = rightEye.x - leftEye.x, dy = rightEye.y - leftEye.y;
+    const span = Math.hypot(dx, dy);
+    if (span < 19) return {};
+    const cos = dx / span, sin = dy / span, scale = pixelsPerSpan / span;
+    const centerX = (leftEye.x + rightEye.x) / 2, centerY = (leftEye.y + rightEye.y) / 2;
+    const sideways = Math.abs(((nose.x - centerX) * cos + (nose.y - centerY) * sin) / span);
+    // Apparent width also changes as the head turns. Soften these independent
+    // size corrections on turned faces, where the renderer projects each side.
+    const trust = Math.min(1, (span - 18) / 22) *
+      Math.max(0.25, 1 - 1.8 * Math.max(0, sideways - 0.06));
+    const patch = document.createElement('canvas');
+    patch.width = patchWidth;
+    patch.height = patchHeight;
+    const ctx = patch.getContext('2d', { willReadFrequently: true });
+    const sizes = {};
+    try {
+      for (const [name, config] of Object.entries(profiles)) {
+        const p = anchors[name];
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, patchWidth, patchHeight);
+        ctx.setTransform(scale * cos, -scale * sin, scale * sin, scale * cos,
+          Math.floor(patchWidth / 2) - scale * (cos * p.x + sin * p.y),
+          Math.floor(patchHeight / 2) - scale * (-sin * p.x + cos * p.y));
+        ctx.drawImage(source, 0, 0);
+        const width = featureWidth(ctx.getImageData(0, 0, patchWidth, patchHeight).data, config, name === 'mouth');
+        if (width) {
+          const delta = width.ratio - 1;
+          const shift = 0.75 * delta / (1 + Math.abs(delta));
+          sizes[name] = Math.round(1000 * (1 + shift * width.quality * trust)) / 1000;
+        }
+      }
+    } catch { return {}; }
+    return sizes;
+  }
+
   function loadDetector() {
     if (window.ClownLandmarks) return Promise.resolve(window.ClownLandmarks);
     if (!detectorLoading) {
@@ -219,7 +314,7 @@
       try {
         const detector = await loadDetector();
         const face = await detector?.detect(canvas);
-        if (face) return { anchors: face.anchors, estimated: true, detected: true };
+        if (face) return { anchors: face.anchors, sizes: measureSizes(canvas, face.anchors), estimated: true, detected: true };
       } catch {
         // The original contrast-based estimate also works without the detector.
       }
@@ -227,5 +322,5 @@
     return approximateFit(canvas);
   }
 
-  window.ClownPhoto = { load, fit };
+  window.ClownPhoto = { load, fit, measureSizes };
 })();

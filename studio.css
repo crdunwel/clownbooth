@@ -93,11 +93,7 @@ legend, .control-label label { font-weight: 650; font-size: .92rem; padding: 0; 
 .selected-mark { position: absolute; display: none; place-items: center; right: 4px; top: 4px; background: var(--red); color: #fff; border-radius: 50%; width: 15px; height: 15px; }
 .selected-mark .ico { width: 10px; height: 10px; stroke-width: 3; }
 .look[aria-pressed="true"] .selected-mark { display: grid; }
-.compact-look { position: relative; margin-top: 8px; }
-#look-picker { width: 100%; min-height: 48px; padding: 8px 12px 8px 62px; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); background-color: var(--card); font: 650 .98rem var(--sans); cursor: pointer; }
-#look-picker:focus-visible, #choose-next:focus-visible { outline: 3px solid #126479; outline-offset: 3px; }
-#look-thumbnail { position: absolute; inset: 5px auto 5px 5px; width: 45px; pointer-events: none; overflow: hidden; border-radius: 3px; }
-#look-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
+#choose-next:focus-visible, #fit-size-feature:focus-visible { outline: 3px solid #126479; outline-offset: 3px; }
 .amount-section { margin-top: 20px; }
 .control-label output { font-size: .82rem; font-variant-numeric: tabular-nums; font-weight: 650; }
 #amount { --amount: 95%; display: block; width: 100%; height: 24px; cursor: pointer; appearance: none; background: transparent; padding: 0; margin: 6px 0 0; accent-color: var(--red); }
@@ -187,34 +183,31 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 .fit-bottom button { min-height: 40px; }
 #fit-cancel { white-space: nowrap; }
 #fitting.refining { width: 700px; }
-.refining #drag-instructions {
-  margin: 8px 0 15px;
-  max-width: 55ch;
-  color: var(--muted);
-  font-size: .91rem;
-  line-height: 1.45;
+.refining #drag-instructions { margin: 1px 0 12px; color: var(--muted); font-size: .87rem; }
+.fit-heading h2 { flex: 1; }
+#fit-tools-toggle, #fit-close {
+  background: transparent; color: var(--ink); font-weight: 600; border: 1px solid var(--line); border-radius: 6px;
+  min-height: 40px; padding: 0 10px;
 }
+#fit-tools-toggle { font-size: .82rem; }
+#fit-tools-toggle[aria-expanded="true"] { background: #eee8da; }
+#fit-close { width: 40px; padding: 0; border-color: transparent; font: 1.6rem/1 var(--sans); }
+#fit-close:hover { background: #eee8da; }
 @media (max-width: 650px), (max-height: 520px), (pointer: coarse) {
   #fit-keys { display: none; }
   #fitting:not(.refining) .fit-bottom { justify-content: flex-end; }
-  .refining .keyboard-tip {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
 }
 .refining .fit-layout { grid-template-columns: minmax(0, 1fr); }
 .refining #fit-surface {
-  width: min(100%, calc(clamp(155px, 100dvh - 395px, 525px) * var(--fit-aspect, 1)));
+  width: min(100%, calc(clamp(125px, 100dvh - 220px, 550px) * var(--fit-aspect, 1)));
   cursor: default;
   user-select: none;
   -webkit-user-select: none;
 }
-.refining #fit-photo { cursor: pointer; }
+.refining #fit-photo { cursor: inherit; }
+.refining.tools-open #fit-photo { cursor: pointer; }
+.refining #fit-surface.zoomed #fit-photo { cursor: grab; }
+.refining #fit-surface.panning #fit-photo { cursor: grabbing; }
 .refining #fit-handles { position: absolute; inset: 0; pointer-events: none; }
 .refining .drag-point {
   position: absolute;
@@ -234,14 +227,15 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 }
 .refining .drag-point::before {
   content: "";
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
   box-sizing: border-box;
-  border: 2px solid #fff8e9;
+  border: 2px solid #fffaf0;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px var(--ink), inset 0 0 0 1px var(--ink);
-  background: radial-gradient(circle, #302b21 0 1px, #fff8e9 1px 2px, transparent 2px);
+  box-shadow: 0 0 0 1px #292922bb, 0 1px 3px #29292299;
+  background: #463f3745;
 }
+.refining .drag-point.selected::before { outline: 2px solid var(--red); outline-offset: 1px; background: var(--card); }
 .refining .drag-point:is(:hover, :focus-visible, .is-dragging) { z-index: 1; }
 .refining .drag-point:focus-visible { outline: none; }
 .refining .drag-point:focus-visible::before {
@@ -273,73 +267,47 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   .refining .drag-point::before { border-color: ButtonText; }
   .refining .drag-point:focus-visible::before { outline-color: Highlight; }
 }
-.refining .fit-bottom { flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
-.refining .fit-bottom > div { display: contents; }
-.refining .fit-bottom button { min-height: 44px; }
-.refining #fit-replace { margin-inline-end: auto; }
-.refining #fit-apply { min-width: 72px; }
-#fit-rotation {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 3px 14px;
-  margin-top: 12px;
+.refining .fit-bottom { align-items: center; gap: 18px; padding-top: 0; border: 0; }
+.refining .fit-heading { gap: 5px; }
+.refining #fit-size-tools { flex: 1; display: flex; align-items: center; min-width: 0; gap: 16px; }
+#fit-size-feature {
+  min-width: 0; min-height: 42px; max-width: 43%; padding: 5px 4px;
+  color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid var(--line);
+  font: 650 .91rem var(--sans); cursor: pointer;
 }
-.rotation-head, .rotation-buttons { display: flex; align-items: center; }
-.rotation-head { gap: 8px; font-size: .91rem; font-weight: 650; }
-#rotation-value {
-  min-width: 3.1em;
-  padding: 2px 5px;
-  border: 1px solid #d9d2bf;
-  border-radius: 4px;
-  background: #f1ecdd;
-  text-align: center;
-  font-size: .79rem;
-  font-variant-numeric: tabular-nums;
+.size-control { flex: 1; min-width: 44px; max-width: 340px; }
+.size-control > div { display: flex; justify-content: space-between; align-items: center; font-size: .77rem; font-weight: 650; }
+#fit-size-value { color: var(--muted); font-variant-numeric: tabular-nums; }
+#fit-size { width: 100%; display: block; height: 25px; margin: 0; accent-color: var(--red); cursor: pointer; }
+.refining #fit-apply { min-height: 44px; min-width: 74px; }
+#fit-tools {
+  margin: 10px 0 0; padding: 9px 12px; background: #f3eee1; border-radius: 7px;
+  display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap;
 }
-.rotation-buttons { gap: 6px; }
-.rotation-buttons button { min-height: 44px; white-space: nowrap; }
-.rotation-buttons .button { gap: 5px; padding-inline: 11px; }
-.rotation-buttons .ico { width: 16px; height: 16px; }
-#rotate-reset { min-width: 44px; font-size: .81rem; }
-#rotation-help { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: .79rem; line-height: 1.35; }
+#fit-tools .fit-view-tools { margin: 0; }
+#tools-zoom #zoom-help { display: none; }
+#fit-rotation { display: inline-flex; align-items: center; gap: 6px; }
+#fit-rotation > span { font-size: .76rem; font-weight: 650; }
+.angle-buttons { display: flex; align-items: center; background: var(--card); border: 1px solid #c9c3b5; border-radius: 5px; }
+.angle-buttons button { display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 2px 6px; background: transparent; border: 0; }
+.angle-buttons button:hover:enabled { background: #eee9dc; }
+.angle-buttons .ico { width: 16px; height: 16px; }
+#rotation-value { min-width: 3ch; font: 600 .76rem var(--sans); text-align: center; }
+#rotate-reset { border-left: 1px solid #d9d3c5; font-size: .74rem; font-weight: 650; }
+#fit-tools #fit-replace { margin-left: auto; font-size: .8rem; }
+#fitting.tools-open #fit-surface { width: min(100%, calc(clamp(110px, 100dvh - 320px, 500px) * var(--fit-aspect, 1))); }
 @media (max-width: 550px) {
-  #fit-rotation { grid-template-columns: minmax(0, 1fr); gap: 4px; margin-top: 8px; }
-  .rotation-head { justify-content: space-between; }
-  .rotation-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) 44px; gap: 4px; }
-  .rotation-buttons .button { gap: 4px; font-size: .8rem; padding-inline: 4px; }
-  .rotation-buttons .ico { width: 14px; height: 14px; }
-  .refining .fit-inner { padding-block: 13px; }
-  .refining #drag-instructions { margin: 5px 0 8px; font-size: .86rem; line-height: 1.32; }
-  .refining #fit-surface { width: min(100%, calc(clamp(145px, 100dvh - 395px, 525px) * var(--fit-aspect, 1))); }
-  .refining .fit-bottom { margin-top: 7px; padding-top: 7px; }
+  .refining .fit-inner { padding: 12px; }
+  .refining .fit-bottom, .refining #fit-size-tools { gap: 10px; }
+  .refining #fit-apply { min-width: 58px; padding: 6px 10px; }
+  #fit-size-feature { font-size: .84rem; }
+  #fit-tools { gap: 5px 10px; padding: 7px; }
 }
-@media (min-width: 551px) and (max-height: 520px) {
-  .refining .fit-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(218px, .9fr);
-    grid-template-areas: "heading instructions" "photo rotation" "actions actions";
-    gap: 8px 16px;
-    padding: 14px 18px;
-  }
-  .refining .fit-heading { grid-area: heading; }
-  .refining #drag-instructions { grid-area: instructions; margin: 0; font-size: .8rem; line-height: 1.28; }
-  .refining .fit-layout { grid-area: photo; }
-  .refining #fit-surface { width: min(100%, calc(clamp(105px, 100dvh - 235px, 310px) * var(--fit-aspect, 1))); }
-  .refining #fit-rotation { grid-area: rotation; grid-template-columns: minmax(0, 1fr); align-self: center; gap: 7px; margin: 0; }
-  .refining .rotation-head { justify-content: space-between; }
-  .refining .rotation-buttons { gap: 4px; }
-  .refining .rotation-buttons .button { gap: 3px; padding-inline: 5px; font-size: .8rem; }
-  .refining .fit-bottom { grid-area: actions; margin: 0; padding-top: 6px; }
-}
-@media (min-width: 551px) and (max-width: 620px) and (max-height: 520px) {
-  .refining .rotation-buttons .ico { display: none; }
-}
-@media (max-width: 370px) {
-  .refining .fit-bottom { gap: 6px; }
-  .refining .fit-bottom button { font-size: .82rem; }
-  .refining .fit-bottom .button { padding-inline: 10px; }
-  .refining #fit-apply { min-width: 53px; }
+@media (max-height: 520px) and (min-width: 551px) {
+  .refining .fit-inner { padding: 8px 14px; }
+  .refining #drag-instructions { margin: 0 0 4px; }
+  .refining #fit-surface { width: min(100%, calc(max(100px, 100dvh - 175px) * var(--fit-aspect, 1))); }
+  .refining .fit-bottom { margin-top: 5px; }
 }
 @media (max-width: 550px) {
   .fit-layout { grid-template-columns: minmax(0, 1fr); gap: 13px; }
@@ -358,7 +326,6 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 .small { min-height: 36px; font-size: .875rem; padding: 6px 12px; }
 @media (min-width: 651px) {
   .preview { align-self: stretch; display: flex; flex-direction: column; }
-  /* Keep the portrait large when the six style cards fold into the picker. */
   .stage { flex: 1; min-height: clamp(430px, 38vw, 500px); }
 }
 @media (max-width: 850px) {

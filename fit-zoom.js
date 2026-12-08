@@ -31,6 +31,17 @@
       readout.value = Math.round(scale * 100) + '%';
     }
 
+    function frameFace(anchors, width, height) {
+      const points = Object.values(anchors);
+      const eyes = Math.hypot(anchors.rightEye.x - anchors.leftEye.x, anchors.rightEye.y - anchors.leftEye.y);
+      const xs = points.map(p => p.x), ys = points.map(p => p.y);
+      const leftEdge = Math.min(...xs) - eyes, rightEdge = Math.max(...xs) + eyes;
+      const topEdge = Math.min(...ys) - 1.2 * eyes, bottomEdge = Math.max(...ys) + 0.8 * eyes;
+      const zoom = limit(Math.min(width / (rightEdge - leftEdge), height / (bottomEdge - topEdge)), 1, 3);
+      view(zoom, 0.5 - zoom * (leftEdge + rightEdge) / (2 * width),
+        0.5 - zoom * (topEdge + bottomEdge) / (2 * height));
+    }
+
     function relative(x, y) {
       const bounds = surface.getBoundingClientRect();
       return { x: (x - bounds.left) / bounds.width, y: (y - bounds.top) / bounds.height };
@@ -200,6 +211,6 @@
         reveal(parseFloat(event.target.style.left) / 100, parseFloat(event.target.style.top) / 100);
       }
     });
-    return { reset, reveal };
+    return { reset, reveal, frameFace };
   };
 })();

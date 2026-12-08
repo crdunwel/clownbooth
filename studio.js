@@ -46,12 +46,16 @@
   let showCursor = false;
   let draftAnchors = null;
   let draftRotation = 0;
+  let draftBaseSizes = {};
+  let draftAdjustments = {};
   let fitFrame = 0;
   let placementTrigger = null;
   const fitPhoto = el('fit-photo');
   const cardGrid = el('look-cards');
   const styleCards = [...cardGrid.querySelectorAll('[data-look]')];
-  const picker = el('look-picker');
+  const sizeFeature = el('fit-size-feature');
+  const sizeSlider = el('fit-size');
+  const viewTools = fitDialog.querySelector('.fit-view-tools');
 
   // Store landmarks at zero rotation. Turning the makeup always starts from
   // these points, so a full turn restores them without accumulating drift.
@@ -69,13 +73,19 @@
       [name, turnPoint(anchors[name], anchors.nose, degrees)]));
   }
 
-  function renderPortrait(canvas, anchors) {
+  function renderPortrait(canvas, anchors, baseSizes = current.baseSizes, adjustments = current.adjustments) {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.scale(canvas.width / photo.width, canvas.height / photo.height);
     ctx.drawImage(current.source, 0, 0, photo.width, photo.height);
-    if (anchors) window.ClownPaint.draw(ctx, anchors, look, el('amount').valueAsNumber / 100);
+    if (anchors) {
+      const sizes = {};
+      for (const feature of [...featureNames, 'cheeks']) {
+        sizes[feature] = (baseSizes[feature] ?? 1) * (adjustments[feature] ?? 1) * (adjustments.all ?? 1);
+      }
+      window.ClownPaint.draw(ctx, anchors, look, el('amount').valueAsNumber / 100, sizes);
+    }
     ctx.restore();
   }
 
@@ -142,8 +152,8 @@
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample, detected = false) {
-    current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, detected, manuallyPlaced: false };
+  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}) {
+    current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, detected, baseSizes, adjustments: {}, pickedLook: false, manuallyPlaced: false };
     photo.width = source.naturalWidth || source.width;
     photo.height = source.naturalHeight || source.height;
   }
@@ -164,21 +174,21 @@
     }
   }
 
-  function showPhoto(source, anchors, name, isSample, detected = false) {
+  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}) {
     if (fitDialog.open) {
       placementTrigger = null;
       fitDialog.close();
     }
-    setPortrait(source, anchors, name, isSample, detected);
-    displayLook(false);
-    el('look-intro').textContent = isSample ? 'Pick a look to open the placement guide.' :
+    setPortrait(source, anchors, name, isSample, detected, baseSizes);
+    displayLook();
+    el('look-intro').textContent = isSample ? 'Pick a look to check the fit.' :
       (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
     el('place').classList.remove('fit-suggested');
     el('filename').textContent = name;
     el('filename').title = name;
     el('restore').hidden = isSample;
     el('drop-hint').hidden = !isSample;
-    el('placement-tip').textContent = isSample ? 'Move the points or rotate the makeup.' :
+    el('placement-tip').textContent = isSample ? 'Move or resize the paint.' :
       (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
         'The booth couldn’t locate all four features. Use the guide to mark them.');
     el('notice').textContent = '';
@@ -219,9 +229,9 @@
       // Give the progress message a frame before cached detection starts CPU work.
       await new Promise(resolve => setTimeout(resolve, 20));
       if (id !== loadId) return;
-      const { anchors, detected } = await window.ClownPhoto.fit(source);
+      const { anchors, detected, sizes } = await window.ClownPhoto.fit(source);
       if (id !== loadId) return;
-      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true);
+      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true, sizes);
     } catch (error) {
       if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that photo. Try a JPG, PNG, or WebP.';
     } finally {
@@ -261,52 +271,29 @@
 
   el('before').addEventListener('click', () => compare(false));
   el('after').addEventListener('click', () => compare(true));
-  function displayLook(compact) {
-    picker.value = look;
-    for (const card of styleCards) {
-      const selected = card.dataset.look === look;
-      card.setAttribute('aria-pressed', String(selected));
-      if (selected && compact) {
-        const thumb = el('look-thumbnail');
-        thumb.className = look;
-        thumb.replaceChildren(card.querySelector('img').cloneNode());
-      }
-    }
-    cardGrid.hidden = compact;
-    el('compact-look').hidden = !compact;
-    el('look-legend').textContent = compact ? 'Makeup look' : 'Choose a look';
-    el('look-intro').hidden = compact;
-    el('choose-next').hidden = compact || current.isSample;
+  function displayLook() {
+    for (const card of styleCards) card.setAttribute('aria-pressed', String(card.dataset.look === look));
+    el('look-intro').hidden = current.pickedLook;
+    el('choose-next').hidden = current.pickedLook || current.isSample;
     el('file-types').hidden = !el('choose-next').hidden;
   }
 
-  function suggestPlacement() {
-    el('place').classList.add('fit-suggested');
-    el('placement-tip').textContent = picker.selectedOptions[0].text + ' uses your current fit. Adjust placement to fine-tune it.';
-  }
-
   for (const card of styleCards) {
-    picker.add(new Option(card.querySelector('.look-name').textContent, card.dataset.look));
     card.addEventListener('click', async event => {
       const id = loadId;
-      if (!await portraitReady() || id !== loadId || cardGrid.hidden || document.querySelector('dialog[open]')) return;
+      if (!await portraitReady() || id !== loadId || document.querySelector('dialog[open]')) return;
+      const firstPick = !current.pickedLook;
+      current.pickedLook = true;
       look = card.dataset.look;
-      displayLook(true);
+      displayLook();
       compare(true);
-      if (current.manuallyPlaced) {
-        picker.focus({ preventScroll: true });
-        suggestPlacement();
-      } else {
-        openPlacement(event.detail === 0, true);
+      if (firstPick) openPlacement(event.detail === 0, card);
+      else {
+        el('place').classList.add('fit-suggested');
+        el('placement-tip').textContent = styles[look] + ' uses your current fit.';
       }
     });
   }
-  picker.addEventListener('change', () => {
-    look = picker.value;
-    displayLook(true);
-    compare(true);
-    suggestPlacement();
-  });
   el('choose-next').addEventListener('click', event => {
     event.preventDefault();
     cardGrid.querySelector('[aria-pressed="true"]').focus();
@@ -382,7 +369,9 @@
       updateFit();
       return;
     }
-    startRefining(Object.fromEntries(featureNames.map((name, i) => [name, selectedPoints[i]])));
+    const anchors = Object.fromEntries(featureNames.map((name, i) => [name, selectedPoints[i]]));
+    draftBaseSizes = window.ClownPhoto.measureSizes(current.source, anchors);
+    startRefining(anchors);
   }
 
   const handles = window.ClownDragPoints(el('fit-handles'), fitPhoto, (feature, point) => {
@@ -397,26 +386,60 @@
     if (document.activeElement.matches('.drag-point:focus-visible:not(.is-dragging)')) {
       fitView.reveal(point.x / photo.width, point.y / photo.height);
     }
+    queueFitDraw();
+  });
+
+  function queueFitDraw() {
     if (fitFrame) return;
     fitFrame = requestAnimationFrame(() => {
       fitFrame = 0;
-      if (fitDialog.open && draftAnchors) renderPortrait(fitPhoto, turnAnchors(draftAnchors, draftRotation));
+      if (fitDialog.open && draftAnchors) renderPortrait(fitPhoto, turnAnchors(draftAnchors, draftRotation), draftBaseSizes, draftAdjustments);
     });
-  });
+  }
 
   const fitView = window.ClownFitZoom(el('fit-surface'), el('fit-content'), handles.cancelDrag);
+
+  function chooseSizeFeature(feature) {
+    sizeFeature.value = feature;
+    const percent = Math.round((draftAdjustments[feature] ?? 1) * 100);
+    sizeSlider.value = percent;
+    sizeSlider.setAttribute('aria-label', sizeFeature.selectedOptions[0].text + ' size');
+    sizeSlider.setAttribute('aria-valuetext', percent + '%');
+    el('fit-size-value').value = percent + '%';
+    for (const dot of el('fit-handles').children) dot.classList.toggle('selected', dot.dataset.feature === feature);
+  }
+
+  el('fit-handles').addEventListener('focusin', event => {
+    if (event.target.dataset.feature) chooseSizeFeature(event.target.dataset.feature);
+  });
+  sizeFeature.addEventListener('change', () => chooseSizeFeature(sizeFeature.value));
+  sizeSlider.addEventListener('input', () => {
+    draftAdjustments[sizeFeature.value] = sizeSlider.valueAsNumber / 100;
+    chooseSizeFeature(sizeFeature.value);
+    queueFitDraw();
+  });
+
+  function showTools(open) {
+    el('fit-tools').hidden = !open;
+    el('fit-tools-toggle').setAttribute('aria-expanded', String(open));
+    fitDialog.classList.toggle('tools-open', open);
+  }
+  el('fit-tools-toggle').addEventListener('click', () => showTools(el('fit-tools').hidden));
+  el('fit-close').addEventListener('click', () => fitDialog.close());
 
   function setRefining(refining) {
     const surface = el('fit-surface');
     fitDialog.classList.toggle('refining', refining);
     fitDialog.querySelector('.fit-guide').hidden = refining;
-    for (const id of ['fit-count', 'fit-progress', 'fit-keys', 'fit-back', 'fit-marks']) {
+    for (const id of ['fit-count', 'fit-progress', 'fit-keys', 'fit-back', 'fit-marks', 'fit-cancel', 'fit-target-label']) {
       el(id).hidden = refining;
     }
-    for (const id of ['drag-instructions', 'fit-handles', 'fit-replace', 'fit-apply', 'fit-rotation']) {
+    for (const id of ['drag-instructions', 'fit-handles', 'fit-apply', 'fit-size-tools', 'fit-tools-toggle', 'fit-close']) {
       el(id).hidden = !refining;
     }
-    el('fit-target-label').textContent = refining ? 'Live preview' : 'Your photo';
+    showTools(false);
+    if (refining) el('fit-target-label').textContent = 'Makeup preview';
+    el(refining ? 'tools-zoom' : 'guide-zoom').append(viewTools);
     surface.setAttribute('role', refining ? 'group' : 'button');
     surface.tabIndex = refining ? -1 : 0;
     surface.setAttribute('aria-describedby', refining ? 'drag-instructions' : 'fit-prompt fit-keys');
@@ -429,7 +452,8 @@
     if (draftRotation < -180) draftRotation += 360;
     const displayed = turnAnchors(draftAnchors, draftRotation);
     handles.show(displayed, photo.width, photo.height, draftRotation === 0);
-    renderPortrait(fitPhoto, displayed);
+    chooseSizeFeature(sizeFeature.value);
+    renderPortrait(fitPhoto, displayed, draftBaseSizes, draftAdjustments);
     el('rotation-value').textContent = (draftRotation < 0 ? '−' + -draftRotation : draftRotation) + '°';
     el('rotate-reset').disabled = draftRotation === 0;
   }
@@ -438,11 +462,12 @@
   el('rotate-right').addEventListener('click', () => setRotation(draftRotation + 5));
   el('rotate-reset').addEventListener('click', () => setRotation(0));
 
-  function startRefining(anchors, degrees = 0, suggested = false) {
+  function startRefining(anchors, degrees = 0) {
     draftAnchors = { ...anchors };
     setRefining(true);
-    el('fit-title').textContent = suggested ? 'Check suggested placement' : 'Fine-tune placement';
-    el('fit-cancel').textContent = suggested ? 'Cancel edits' : 'Cancel';
+    el('fit-title').textContent = 'Adjust makeup';
+    sizeFeature.querySelector('[value="cheeks"]').disabled = look === 'pierrot';
+    chooseSizeFeature('all');
     el('fit-surface').setAttribute('aria-label', 'Makeup placement points');
     setRotation(degrees);
     el('fit-title').focus({ preventScroll: true });
@@ -453,7 +478,7 @@
     draftRotation = 0;
     handles.hide();
     setRefining(false);
-    el('fit-title').textContent = 'Adjust placement';
+    el('fit-title').textContent = 'Place the points';
     renderPortrait(fitPhoto, null);
     const example = el('fit-example-art');
     loadSample().then(() => {
@@ -467,21 +492,25 @@
     el('fit-surface').focus({ preventScroll: true });
   }
 
-  function openPlacement(keyboard, fromFirstLook = false) {
+  function openPlacement(keyboard, lookCard = null) {
     if (document.querySelector('dialog[open]')) return;
-    placementTrigger = fromFirstLook ? picker : el('place');
+    placementTrigger = lookCard || el('place');
     // Establish the return target even in browsers that don't focus clicked buttons.
     placementTrigger.focus({ preventScroll: true });
     el('place').classList.remove('fit-suggested');
-    el('placement-tip').textContent = 'Move the points or rotate the makeup.';
-    el('fit-cancel').textContent = fromFirstLook ? 'Skip for now' : 'Cancel';
+    el('placement-tip').textContent = 'Move or resize the paint.';
+    el('fit-cancel').textContent = lookCard ? 'Skip for now' : 'Cancel';
     fitPhoto.width = photo.width;
     fitPhoto.height = photo.height;
     fitView.reset();
     el('fit-surface').style.setProperty('--fit-aspect', fitPhoto.width / fitPhoto.height);
+    draftBaseSizes = current.baseSizes;
+    draftAdjustments = { ...current.adjustments };
     fitDialog.showModal();
-    if (current.manuallyPlaced || current.detected) startRefining(current.anchors, current.rotation, !current.manuallyPlaced);
-    else startGuide(keyboard);
+    if (current.isSample || current.manuallyPlaced || current.detected) {
+      startRefining(current.anchors, current.rotation);
+      fitView.frameFace(turnAnchors(current.anchors, current.rotation), photo.width, photo.height);
+    } else startGuide(keyboard);
   }
   el('place').addEventListener('click', async event => {
     const id = loadId;
@@ -490,7 +519,7 @@
   const clamp = (value, max) => Math.max(0, Math.min(max, value));
   el('fit-surface').addEventListener('click', event => {
     if (draftAnchors) {
-      if (event.target === fitPhoto) setRotation(draftRotation + 5);
+      if (event.target === fitPhoto && !el('fit-tools').hidden) setRotation(draftRotation + 5);
       return;
     }
     const bounds = el('fit-photo').getBoundingClientRect();
@@ -523,15 +552,20 @@
     updateFit();
     el('fit-surface').focus({ preventScroll: true });
   });
-  el('fit-use-current').addEventListener('click', () => startRefining(current.anchors, current.rotation, current.detected && !current.manuallyPlaced));
+  el('fit-use-current').addEventListener('click', () => {
+    draftBaseSizes = current.baseSizes;
+    startRefining(current.anchors, current.rotation);
+  });
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-apply').addEventListener('click', () => {
     if (!draftAnchors) return;
     current.anchors = draftAnchors;
     current.rotation = draftRotation;
+    current.baseSizes = draftBaseSizes;
+    current.adjustments = draftAdjustments;
     current.manuallyPlaced = true;
-    if (!cardGrid.hidden) el('look-intro').textContent = 'Placement saved. Pick a look to use it.';
-    el('placement-tip').textContent = 'Open again to move or rotate the makeup.';
+    if (!current.pickedLook) el('look-intro').textContent = 'Pick a look to use this fit.';
+    el('placement-tip').textContent = 'Fit saved.';
     fitDialog.close();
     compare(true);
   });
