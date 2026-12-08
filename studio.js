@@ -36,6 +36,7 @@
   }
   let current = null;
   let activeFace = null;
+  let newFace = null; // Committed only when the placement dialog is confirmed.
   let printImageRect = null;
   const targets = el('face-targets');
   let look = 'classic';
@@ -88,6 +89,10 @@
     return current.faces[current.bodyPose?.faceIndex ?? 0];
   }
 
+  function facesInView() {
+    return current.group ? current.faces : [activeFace];
+  }
+
   function renderPortrait(canvas, anchors, baseSizes = activeFace.baseSizes, adjustments = activeFace.adjustments, showBody = current.useBodyArt) {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -98,11 +103,14 @@
       const wearer = bodyWearer();
       window.ClownBodyArt.draw(ctx, current.bodyPose, wearer.look, wearer.intensity / 100);
     }
-    if (anchors) {
-      // Paint smaller faces first so the foreground face wins any overlap.
-      for (let i = current.faces.length - 1; i >= 0; i--) {
-        const face = current.faces[i];
-        const selected = face === activeFace;
+    const pending = canvas === fitPhoto ? newFace : null;
+    if (anchors || pending) {
+      // Keep the already-painted people visible while the new face is being marked.
+      const subject = pending || activeFace;
+      const faces = pending && anchors ? [...facesInView(), pending] : facesInView();
+      for (let i = faces.length - 1; i >= 0; i--) {
+        const face = faces[i];
+        const selected = face === subject;
         const base = selected ? baseSizes : face.baseSizes;
         const edits = selected ? adjustments : face.adjustments;
         const sizes = {};
@@ -233,7 +241,7 @@
       save.removeAttribute('aria-haspopup');
       save.removeAttribute('aria-controls');
     }
-    if (exportsGif && current.faces.length > 1) updateGroupHint(playing);
+    if (exportsGif && current.group) updateGroupHint(playing);
     if (isVideo) {
       el('export-gif').disabled = !ready || Boolean(movieJob);
       el('export-gif-detail').textContent = ready ? 'Silent loop' :
@@ -265,7 +273,8 @@
     // A clip can acquire a face after the fitting pass. The video tracker
     // keeps those early empty frames clean until it finds a subject.
     const useFaces = after && current.useFacePaint && (hasFaceFit() || current.animation.kind === 'video');
-    return {frame:snapshot(print), photoRect:{...printImageRect}, faces:useFaces ? current.faces : [], body, signal};
+    return {frame:snapshot(print), photoRect:{...printImageRect}, faces:useFaces ? [...facesInView()] : [],
+      subjects:useFaces ? [...current.faces] : body?.subjects, body, signal};
   }
 
   function prepareGif() {
@@ -299,7 +308,7 @@
   }
 
   function hasFaceFit() {
-    return current.isSample || current.detected || activeFace.manuallyPlaced;
+    return current.isSample || activeFace.detected || activeFace.manuallyPlaced;
   }
 
   function originalPrint() {
@@ -311,7 +320,7 @@
     const showFace = after && current.useFacePaint && hasFaceFit();
     renderPortrait(photo, showFace ? turnAnchors(activeFace.anchors, activeFace.rotation) : null,
       activeFace.baseSizes, activeFace.adjustments, after && current.useBodyArt);
-    const label = originalPrint() ? 'The Original' : current.useFacePaint && current.faces.length > 1 ? 'The Whole Circus' :
+    const label = originalPrint() ? 'The Original' : current.useFacePaint && current.group && current.faces.length > 1 ? 'The Whole Circus' :
       styles[current.useBodyArt ? bodyWearer().look : look];
     framePrint(label);
     print.hidden = false;
@@ -340,20 +349,24 @@
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], animation = null, bodyPose = null) {
+  function createFace(result, index, detected, baseSizes) {
     const looks = Object.keys(styles);
     const firstLook = looks.indexOf(look);
-    const fallback = { anchors };
-    const faces = (detectedFaces.length ? detectedFaces : [fallback]).map((result, i) => ({
-      anchors: result.anchors, guideAnchors: result.anchors, rotation: 0, adjustments: {},
-      geometry: result.mesh ? result : window.ClownMesh.referenceFace(),
-      baseSizes: i === 0 ? baseSizes : window.ClownPhoto.measureSizes(source, result.anchors),
-      look: looks[(firstLook + i) % looks.length], intensity: el('amount').valueAsNumber,
-      manuallyPlaced: false
-    }));
+    return {
+      anchors:result.anchors, guideAnchors:result.anchors, rotation:0, adjustments:{},
+      geometry:result.mesh ? result : window.ClownMesh.referenceFace(),
+      look:looks[(firstLook + index) % looks.length], intensity:el('amount').valueAsNumber,
+      baseSizes, detected, manuallyPlaced:false
+    };
+  }
+
+  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], animation = null, bodyPose = null) {
+    const faces = (detectedFaces.length ? detectedFaces : [{anchors}]).map((result, i) =>
+      createFace(result, i, detected, i === 0 ? baseSizes : window.ClownPhoto.measureSizes(source, result.anchors)));
+    newFace = null;
     clearGifJob();
     const bodyOnly = bodyArtEnabled && Boolean(bodyPose && !detected);
-    current = {source, name, isSample, detected, pickedLook:false, faces, animation,
+    current = {source, name, isSample, detected, pickedLook:false, faces, group:faces.length > 1, animation,
       bodyPose, bodyReference:source, bodyFrameIndex:animation?.fitFrameIndex || 0,
       useFacePaint:!bodyOnly, useBodyArt:bodyOnly};
     activeFace = faces[0];
@@ -362,30 +375,100 @@
     updateGifControls();
     photo.width = source.naturalWidth || source.width;
     photo.height = source.naturalHeight || source.height;
+    refreshGroupControls();
+  }
+
+  function refreshGroupControls() {
+    el('photo-mode-controls').hidden = current.isSample;
+    el('photo-mode').setAttribute('aria-checked', String(current.group));
+    el('photo-mode').title = current.group ? 'Group photo · Switch to the selected face only' : 'Single photo · Switch to group';
+    el('add-face').hidden = !current.group;
+    el('group-hint').hidden = !current.group;
     targets.replaceChildren();
-    targets.hidden = faces.length < 2;
-    el('group-hint').hidden = faces.length < 2;
-    if (faces.length > 1) {
-      faces.forEach((face, i) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'face-target';
-        const number = document.createElement('span');
-        number.textContent = i + 1;
-        button.append(number);
-        button.addEventListener('click', () => {
-          if (el('preview').getAttribute('aria-busy') === 'true') return;
-          activeFace = face;
-          look = face.look;
-          el('amount').value = face.intensity;
-          syncAmount();
-          displayLook();
-          compare(true);
-        });
-        targets.append(button);
+    targets.hidden = !current.group || !hasFaceFit();
+    if (current.group) updateGroupHint(!gifPreview.hidden);
+    if (targets.hidden) return;
+    current.faces.forEach((face, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'face-target';
+      const number = document.createElement('span');
+      number.textContent = i + 1;
+      button.append(number);
+      button.addEventListener('click', () => {
+        if (el('preview').getAttribute('aria-busy') === 'true') return;
+        activeFace = face;
+        look = face.look;
+        el('amount').value = face.intensity;
+        syncAmount();
+        displayLook();
+        compare(true);
       });
+      targets.append(button);
+    });
+    updateFaceTargets();
+  }
+
+  function stopGroupSearch() {
+    if (!current?.groupSearch) return;
+    current.groupSearch.abort();
+    current.groupSearch = null;
+    if (current.group) updateGroupHint(!gifPreview.hidden);
+  }
+
+  async function findGroupFaces(portrait) {
+    const job = new AbortController();
+    portrait.groupSearch = job;
+    updateGroupHint(false);
+    try {
+      const results = await window.ClownMesh.detect(portrait.source, 'GROUP', undefined, job.signal);
+      if (job.signal.aborted || current !== portrait) return;
+      portrait.groupScanned = true;
+      let changed = false;
+      for (const result of results) {
+        if (hasFaceFit() && portrait.faces.some(face =>
+          window.ClownMesh.sameFace({anchors:face.guideAnchors}, result) || window.ClownMesh.sameFace(face, result))) continue;
+        changed = true;
+        const size = window.ClownPhoto.measureSizes(portrait.source, result.anchors);
+        if (!hasFaceFit()) {
+          // Replace the unpainted estimate, keeping the user's chosen style.
+          Object.assign(activeFace, {anchors:result.anchors, guideAnchors:result.anchors,
+            geometry:result, baseSizes:size, detected:true});
+          portrait.detected = true;
+          if (portrait.animation?.kind === 'video') portrait.animation.fitDetected = true;
+        } else {
+          portrait.faces.push(createFace(result, portrait.faces.length, true, size));
+        }
+      }
+      if (changed) {
+        syncLayers();
+        refreshGroupControls();
+        compare(after);
+      }
+    } catch {
+      // Manual placement remains available when the model cannot run.
+    } finally {
+      if (portrait.groupSearch === job) {
+        portrait.groupSearch = null;
+        updateGroupHint(!gifPreview.hidden);
+      }
     }
   }
+
+  el('photo-mode').addEventListener('click', () => {
+    if (!current || current.isSample) return;
+    stopGroupSearch();
+    current.group = !current.group;
+    refreshGroupControls();
+    compare(after);
+    if (current.group && current.faces.length === 1 && !current.groupScanned) findGroupFaces(current);
+  });
+
+  el('add-face').addEventListener('click', event => {
+    if (!current?.group || fitDialog.open) return;
+    if (hasFaceFit()) newFace = createFace({anchors:activeFace.anchors}, 0, false, {});
+    openPlacement(event.detail === 0, el('add-face'));
+  });
 
   function updateFaceTargets() {
     if (current?.animation) {
@@ -459,6 +542,7 @@
   }
 
   function beginOpening(message) {
+    stopGroupSearch();
     ++loadId;
     if (downloads.open) downloads.close();
     movieJob?.abort();
@@ -592,7 +676,7 @@
       signal.throwIfAborted();
       const fit = animation?.kind === 'video'
         ? await window.ClownPhoto.fitVideo(animation, signal)
-        : await window.ClownPhoto.fit(source);
+        : await window.ClownPhoto.fit(source, false, signal);
       signal.throwIfAborted();
       await findBodyOnlyFit(source, animation, fit, signal);
       signal.throwIfAborted();
@@ -644,8 +728,12 @@
   el('before').addEventListener('click', () => compare(false));
   el('after').addEventListener('click', () => compare(true));
   function updateGroupHint(playing) {
-    const hint = 'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' +
-      current.faces.length + (playing ? ' · Pause the GIF to switch faces.' : ' · Tap a face to switch.');
+    let hint;
+    if (current.groupSearch) hint = 'Looking for smaller faces…';
+    else if (!hasFaceFit()) hint = 'Choose Add face to mark the first person.';
+    else if (current.faces.length === 1) hint = 'One face marked. Use Add face for anyone missing.';
+    else hint = 'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' + current.faces.length +
+      (playing ? ' · Pause the GIF to switch faces.' : ' · Tap a face to switch.');
     if (el('group-hint').textContent !== hint) el('group-hint').textContent = hint;
   }
   function syncLayers() {
@@ -664,7 +752,7 @@
   }
 
   function displayLook() {
-    if (current.faces.length > 1) updateGroupHint(!gifPreview.hidden);
+    if (current.group) updateGroupHint(!gifPreview.hidden);
     for (const card of styleCards) card.setAttribute('aria-pressed', String(card.dataset.look === look));
     el('look-intro').hidden = current.pickedLook;
     el('choose-next').hidden = current.pickedLook || current.isSample;
@@ -737,7 +825,7 @@
     const name = featureNames[index];
     el('fit-target-label').textContent = 'Your photo · tap ' + ['the left pupil', 'the right pupil', 'the nose tip', 'the mouth center'][index];
     el('fit-feature').textContent = title;
-    const needsHelp = !index && !current.isSample && !current.detected && !activeFace.manuallyPlaced;
+    const needsHelp = !index && !hasFaceFit() && placementTrigger !== el('add-face');
     el('fit-prompt').textContent = needsHelp ? 'The booth couldn’t locate all four features. ' + hint : hint;
     el('fit-count').textContent = 'Step ' + (index + 1) + ' of ' + fitSteps.length;
     Array.from(el('fit-progress').children).forEach((bar, i) => {
@@ -751,7 +839,7 @@
     example.style.setProperty('--target-y', 100 * (target.y - exampleCrop.y) / exampleCrop.size + '%');
     el('fit-surface').setAttribute('aria-label', 'Place ' + title.toLowerCase() + ' on your photo');
     el('fit-back').disabled = index === 0;
-    el('fit-use-current').hidden = index !== 0;
+    el('fit-use-current').hidden = index !== 0 || placementTrigger === el('add-face');
     if (!cursor) cursor = { ...activeFace.guideAnchors[name] };
     drawFitMarks();
   }
@@ -892,7 +980,7 @@
     draftRotation = 0;
     handles.hide();
     setRefining(false);
-    el('fit-title').textContent = 'Place the points';
+    el('fit-title').textContent = placementTrigger === el('add-face') ? 'Mark the new face' : 'Place the points';
     renderPortrait(fitPhoto, null);
     const example = el('fit-example-art');
     loadSample().then(() => {
@@ -908,6 +996,7 @@
 
   function openPlacement(keyboard, trigger = el('place')) {
     if (document.querySelector('dialog[open]')) return;
+    stopGroupSearch();
     placementTrigger = trigger;
     // Establish the return target even in browsers that don't focus clicked buttons.
     placementTrigger.focus({ preventScroll: true });
@@ -918,14 +1007,15 @@
     fitPhoto.height = photo.height;
     fitView.reset();
     el('fit-surface').style.setProperty('--fit-aspect', fitPhoto.width / fitPhoto.height);
-    draftBaseSizes = activeFace.baseSizes;
-    draftAdjustments = { ...activeFace.adjustments };
+    const subject = newFace || activeFace;
+    draftBaseSizes = subject.baseSizes;
+    draftAdjustments = { ...subject.adjustments };
     fitDialog.showModal();
     if (current.animation) {
       if (!gifJob?.blob) clearGifJob();
       updateGifControls();
     }
-    if (current.isSample || activeFace.manuallyPlaced || current.detected) {
+    if (!newFace && hasFaceFit()) {
       startRefining(activeFace.anchors, activeFace.rotation);
       fitView.frameFace(turnAnchors(activeFace.anchors, activeFace.rotation), photo.width, photo.height);
     } else startGuide(keyboard);
@@ -977,11 +1067,18 @@
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-apply').addEventListener('click', () => {
     if (!draftAnchors) return;
+    if (newFace) {
+      activeFace = newFace;
+      current.faces.push(newFace);
+      newFace = null;
+    }
+    if (!activeFace.detected) activeFace.guideAnchors = draftAnchors;
     activeFace.anchors = draftAnchors;
     activeFace.rotation = draftRotation;
     activeFace.baseSizes = draftBaseSizes;
     activeFace.adjustments = draftAdjustments;
     activeFace.manuallyPlaced = true;
+    refreshGroupControls();
     if (!current.bodyPose && !current.detected && !current.isSample) offerBodyArt(current);
     if (!current.pickedLook) el('look-intro').textContent = 'Pick a look to use this fit.';
     el('placement-tip').textContent = 'Fit saved.';
@@ -991,6 +1088,7 @@
   el('fit-cancel').addEventListener('click', () => fitDialog.close());
   fitDialog.addEventListener('close', () => {
     if (fitDialog.open) return;
+    newFace = null;
     if (placementTrigger === el('face-paint') && !hasFaceFit()) {
       current.useFacePaint = false;
       syncLayers();
@@ -1055,7 +1153,7 @@
   function exportName(kind) {
     let label = 'Original';
     if (!originalPrint()) {
-      label = current.useFacePaint && current.faces.length > 1 ? 'Group' : styles[current.useBodyArt ? bodyWearer().look : look];
+      label = current.useFacePaint && current.group && current.faces.length > 1 ? 'Group' : styles[current.useBodyArt ? bodyWearer().look : look];
       if (current.useBodyArt) label += current.useFacePaint ? ' Face and Body' : ' Body Art';
     }
     return window.ClownSave.filename(current.isSample ? 'Buster Keaton' : current.name, label, kind);

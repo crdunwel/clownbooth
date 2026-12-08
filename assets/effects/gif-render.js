@@ -305,7 +305,7 @@
     return {bases, follow};
   }
 
-  async function* renderFrames(source, {frame, photoRect, faces, body, signal}, movie = false) {
+  async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces, signal}, movie = false) {
     signal.throwIfAborted();
     // GIF palettes are expensive on long clips. MP4 encodes full-color,
     // even-sized frames at the editor's working resolution.
@@ -324,9 +324,7 @@
       Math.ceil((photoRect.x+photoRect.width)*sx)-Math.floor(photoRect.x*sx),
       Math.ceil((photoRect.y+photoRect.height)*sy)-Math.floor(photoRect.y*sy));
     const paint = surface(w,h,true);
-    // Tracking all the fitted subjects also lets a body-only export keep
-    // the selected person's pose in a group. Only requested faces are drawn.
-    const subjects = body?.subjects || faces;
+    // Track the whole group so a solo selection keeps its identity when people move.
     const bodySubjectIndex = body?.subject ? subjects.indexOf(body.subject) : -1;
     const styles = faces.map(face => {
       const sizes = {};

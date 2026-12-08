@@ -75,37 +75,54 @@
     const d = Math.min(eyeSpan(a), eyeSpan(b));
     return Math.hypot(a.anchors.nose.x - b.anchors.nose.x, a.anchors.nose.y - b.anchors.nose.y) < 0.85 * d;
   }
-  function offsets(full, size) {
-    const count = Math.min(5, Math.ceil((full - size) / (0.78 * size)) + 1);
+  function offsets(full, size, limit) {
+    const count = Math.min(limit, Math.ceil((full - size) / (0.78 * size)) + 1);
     return Array.from({ length: count }, (_, i) => count === 1 ? 0 : (full - size) * i / (count - 1));
   }
 
-  async function detect(source, mode = 'IMAGE', timestamp = performance.now()) {
+  async function detect(source, mode = 'IMAGE', timestamp = performance.now(), signal) {
+    signal?.throwIfAborted();
     const width = source.videoWidth || source.naturalWidth || source.width;
     const height = source.videoHeight || source.naturalHeight || source.height;
     if (!width || !height) return [];
     const video = mode === 'VIDEO';
     const task = await model(video ? 'VIDEO' : 'IMAGE');
+    signal?.throwIfAborted();
     if (video) {
       lastTimestamp = Math.max(Number.isFinite(timestamp) ? timestamp : performance.now(), lastTimestamp + 1);
       return readFaces(task.detectForVideo(source, lastTimestamp), 0, 0, width, height)
         .sort((a, b) => eyeSpan(b) - eyeSpan(a));
     }
     const faces = readFaces(task.detect(source), 0, 0, width, height);
-    // A second, bounded crop pass picks up smaller faces in group portraits.
-    // Use the original photo only as a source, so all returned coordinates stay in its pixel space.
     const short = Math.min(width, height);
-    if (mode === 'IMAGE' && short >= 260 && !(faces.length === 1 && eyeSpan(faces[0]) > short * 0.29)) {
-      const tile = Math.min(short, Math.max(220, short * 0.68));
+    const long = Math.max(width, height);
+    const group = mode === 'GROUP';
+    const largestSpan = () => Math.max(0, ...faces.map(eyeSpan));
+    if ((mode === 'IMAGE' || group) && short >= 160 && (group || faces.length !== 1 || largestSpan() <= short * 0.29)) {
       const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = Math.min(384, Math.round(tile));
       const ctx = canvas.getContext('2d');
-      for (const top of offsets(height, tile)) for (const left of offsets(width, tile)) {
-        ctx.drawImage(source, left, top, tile, tile, 0, 0, canvas.width, canvas.height);
-        const candidates = readFaces(task.detect(canvas), left, top, tile, tile);
-        for (const face of candidates) {
-          if (faces.length < 8 && !faces.some(existing => sameFace(existing, face))) faces.push(face);
+      async function scan(tile, limit) {
+        canvas.width = canvas.height = Math.min(384, Math.round(tile));
+        for (const top of offsets(height, tile, limit)) {
+          // Yield between rows so manual navigation and replacement uploads stay responsive.
+          await new Promise(resolve => setTimeout(resolve, 0));
+          signal?.throwIfAborted();
+          for (const left of offsets(width, tile, limit)) {
+            ctx.drawImage(source, left, top, tile, tile, 0, 0, canvas.width, canvas.height);
+            const candidates = readFaces(task.detect(canvas), left, top, tile, tile);
+            for (const face of candidates) {
+              if (!faces.some(existing => sameFace(existing, face))) faces.push(face);
+              if (faces.length >= 8) return;
+            }
+          }
         }
+      }
+      if (short >= 260 && faces.length < 8) await scan(Math.min(short, Math.max(220, short * 0.68)), 5);
+      // Small faces in a full-length group can occupy only a few pixels of the
+      // model's input. Sample closer when the wide view has no prominent face.
+      if (faces.length < 8 && (group || largestSpan() < short * 0.10)) {
+        const tile = Math.min(short, Math.max(72, short * (group ? 0.16 : 0.21), long / (group ? 7 : 5.7)));
+        await scan(tile, group ? 9 : 7);
       }
     }
     return faces.sort((a, b) => eyeSpan(b) - eyeSpan(a));
@@ -204,5 +221,5 @@
     return reference;
   }
 
-  window.ClownMesh = { detect, warp, referenceFace, closeVideo };
+  window.ClownMesh = { detect, sameFace, warp, referenceFace, closeVideo };
 })();

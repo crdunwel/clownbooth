@@ -46,12 +46,46 @@ h1 em { color: var(--red); font-weight: 600; }
 .no-script-note { margin: 0 0 1rem; color: var(--muted); }
 .workspace { display: grid; grid-template-columns: minmax(0,1.65fr) minmax(310px,1fr); gap: clamp(17px, 2.1vw, 30px); align-items: start; }
 .panel { min-width: 0; border: 1px solid var(--line); background: var(--card); border-radius: 11px; overflow: hidden; }
-.preview-head { padding: 10px 18px; min-height: 55px; }
+.preview { container-type: inline-size; }
+.preview-head { padding: 10px 18px; min-height: 55px; flex-wrap: wrap; gap: 4px 10px; }
+.preview-head h2 { flex: 1 0 auto; white-space: nowrap; }
 .label { display: flex; gap: 9px; align-items: center; font: 650 .77rem var(--sans); letter-spacing: .095em; text-transform: uppercase; }
 .label .ico { width: 18px; }
 .compare { display: flex; padding: 3px; gap: 3px; border: 1px solid #d4d0c2; border-radius: 6px; background: #eeece1; }
 .compare button { font: 600 .78rem var(--sans); border: 0; background: transparent; border-radius: 3px; padding: 3px 11px; min-height: 24px; }
 .compare button[aria-pressed="true"] { color: #fff9e8; background: var(--ink); }
+#photo-mode-controls { display: flex; }
+#photo-mode {
+  position: relative; isolation: isolate; display: grid; grid-template-columns: 1fr 1fr;
+  place-items: center; width: 72px; min-height: 32px; padding: 0 3px;
+  border: 0; border-radius: 99px; background: transparent; color: var(--muted);
+}
+#photo-mode::before, #photo-mode::after {
+  content: ""; position: absolute; z-index: -1; top: 50%; border-radius: inherit;
+}
+#photo-mode::before {
+  inset-inline: 0; height: 30px; transform: translateY(-50%);
+  border: 1px solid #d4d0c2; background: #eeece1;
+}
+#photo-mode::after {
+  left: 3px; width: calc(50% - 3px); height: 26px;
+  transform: translateY(-50%); background: var(--ink); transition: transform .16s ease;
+}
+#photo-mode[aria-checked="true"]::after { transform: translate(100%, -50%); }
+#photo-mode .ico { width: 21px; height: 21px; }
+#photo-mode[aria-checked="false"] .ico:first-child, #photo-mode[aria-checked="true"] .ico:last-child { color: #fff9e8; }
+#add-face { gap: 3px; min-height: 32px; padding: 0 2px; font-size: .8rem; white-space: nowrap; }
+#add-face span { font-size: 1rem; }
+@media (pointer: coarse) {
+  #photo-mode, #add-face { min-height: 44px; }
+  .preview .preview-head:has(#photo-mode-controls:not([hidden])), .preview .preview-foot:has(#add-face:not([hidden])) { padding-block: 3px; }
+}
+@media (forced-colors: active) {
+  #photo-mode { forced-color-adjust: none; color: ButtonText; }
+  #photo-mode::before { background: ButtonFace; border-color: ButtonText; }
+  #photo-mode::after { background: Highlight; }
+  #photo-mode[aria-checked="false"] .ico:first-child, #photo-mode[aria-checked="true"] .ico:last-child { color: HighlightText; }
+}
 .stage { position: relative; isolation: isolate; height: clamp(350px, 30vw, 428px); display: grid; place-items: center; overflow: hidden; border-block: 1px solid #79968a; background-color: #8bb6ab; background-image: repeating-conic-gradient(from 7deg at 51% 47%, #97bdb0 0 13deg, #8cb2a4 13deg 26deg); }
 .stage::after { content: ""; position: absolute; z-index: -1; inset: 0; pointer-events: none; opacity: .22; background: radial-gradient(#36594a 0.58px,transparent .9px) .5px .5px / 3.5px 3.5px; }
 .stage-art { position: absolute; inset: 0; z-index: -1; }
@@ -69,6 +103,16 @@ h1 em { color: var(--red); font-weight: 600; }
 .preview-foot .ico { width: 15px; height: 15px; }
 #drop-hint { white-space: nowrap; }
 .preview-foot .text-button { padding: 0; white-space: nowrap; }
+.preview-foot:has(#add-face:not([hidden])) { flex-wrap: wrap; gap: 2px 10px; }
+.preview-foot:has(#add-face:not([hidden])) .filename { flex: 1 1 5rem; }
+@container (max-width: 390px) {
+  .preview-head:has(#photo-mode-controls:not([hidden])) { column-gap: 6px; }
+  .preview-head:has(#photo-mode-controls:not([hidden])) .compare button { padding-inline: 7px; }
+}
+@container (max-width: 325px) {
+  .preview-head:has(#photo-mode-controls:not([hidden])) h2 :is(.ico, .preview-live) { display: none; }
+  .preview-head:has(#photo-mode-controls:not([hidden])) .compare button { padding-inline: 4px; }
+}
 .drop-banner { position: absolute; inset: 12px; z-index: 2; border: 3px dashed var(--ink); border-radius: 8px; display: grid; place-items: center; background: #fffbe8ed; font: 700 2.25rem var(--serif); pointer-events: none; }
 .kit { padding: clamp(20px, 1.9vw, 29px); }
 .kit-title { margin-bottom: 21px; }

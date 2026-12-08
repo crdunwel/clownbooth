@@ -309,26 +309,31 @@
     return detectorLoading;
   }
 
-  async function fit(canvas, probe = false) {
+  async function fit(canvas, probe = false, signal) {
+    signal?.throwIfAborted();
     if (Math.min(canvas.width, canvas.height) >= 24) {
       let timer;
       try {
         // Let the first photo use basic placement if the model download stalls.
         const faces = await Promise.race([
-          window.ClownMesh.detect(canvas, probe ? 'FRAME' : 'IMAGE'),
+          window.ClownMesh.detect(canvas, probe ? 'FRAME' : 'IMAGE', undefined, signal),
           new Promise(resolve => { timer = setTimeout(() => resolve([]), probe ? 800 : 15000); }),
         ]);
         if (faces.length) return { faces, anchors: faces[0].anchors, sizes: measureSizes(canvas, faces[0].anchors), estimated: true, detected: true };
       } catch {
+        signal?.throwIfAborted();
         // A browser without the dense runtime can still use the four-point detector.
       } finally {
         clearTimeout(timer);
       }
       try {
         const detector = probe ? window.ClownLandmarks : await loadDetector();
+        signal?.throwIfAborted();
         const face = await detector?.detect(canvas);
+        signal?.throwIfAborted();
         if (face) return { anchors: face.anchors, sizes: measureSizes(canvas, face.anchors), estimated: true, detected: true };
       } catch {
+        signal?.throwIfAborted();
         // The original contrast-based estimate also works without the detector.
       }
     }
@@ -337,7 +342,7 @@
 
   async function fitVideo(source, signal) {
     signal.throwIfAborted();
-    const first = await fit(source.poster);
+    const first = await fit(source.poster, false, signal);
     signal.throwIfAborted();
     const initial = { ...first, poster: source.poster, fitFrameIndex: 0 };
     if (first.detected || source.frameCount === 1) return initial;
@@ -348,7 +353,7 @@
     const indices = [...new Set([Math.min(3, last), Math.round(last / 4),
       Math.round(last / 2), last])].filter(index => index > 0).sort((a,b) => a-b);
     for await (const {canvas, index} of source.frames(signal, indices)) {
-      const found = await fit(canvas, true);
+      const found = await fit(canvas, true, signal);
       signal.throwIfAborted();
       if (found?.detected) {
         // The source reuses its decoder canvas on subsequent seeks.
