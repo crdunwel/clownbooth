@@ -71,15 +71,15 @@
     return 'The camera couldn’t start. Retry or close the booth to upload a photo.';
   }
 
-  function drawPaint(ctx, faces) {
+  function drawPaint(ctx, faces, source, overlayOnly) {
     for (const face of faces) {
-      window.ClownPaint.draw(ctx, face.anchors, look.value, 0.95, face.sizes || {}, face);
+      window.ClownPaint.draw(ctx, face.anchors, look.value, 0.95, face.sizes || {}, face, source, overlayOnly);
     }
   }
   function paintOverlay(s) {
     const ctx = overlay.getContext('2d');
     ctx.clearRect(0, 0, overlay.width, overlay.height);
-    drawPaint(ctx, s.faces);
+    drawPaint(ctx, s.faces, s.matched, true);
   }
   function readyMessage(s) {
     if (s.phase !== 'ready') return;
@@ -210,7 +210,7 @@
     ctx.translate(shot.width, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(matched && faces.length ? s.matched : video, 0, 0, shot.width, shot.height);
-    drawPaint(ctx, faces);
+    drawPaint(ctx, faces, s.matched, false);
     s.shots.push({ image: shot, label: faces.length ? look.selectedOptions[0].text : 'Unpainted' });
   }
   function printStrip(s) {

@@ -94,7 +94,7 @@
           sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
         }
         const points = selected ? anchors : turnAnchors(face.anchors, face.rotation);
-        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, face.geometry);
+        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, face.geometry, current.source);
       }
     }
     ctx.restore();
