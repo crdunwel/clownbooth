@@ -1,0 +1,10 @@
+#save-media-dialog { width: 420px; }
+.save-media-inner { padding: clamp(16px, 4vw, 24px); }
+.save-media-heading, .save-media-actions { display: flex; align-items: center; gap: 10px; }
+.save-media-heading { justify-content: space-between; margin-bottom: 12px; }
+#save-media-close { border: 0; background: transparent; min-width: 44px; height: 44px; font-size: 1.55rem; }
+#save-media-preview { display: block; margin-inline: auto; max-width: 100%; max-height: 42dvh; width: auto; height: auto; object-fit: contain; -webkit-touch-callout: default; }
+.save-media-actions { flex-wrap: wrap; }
+#save-media-download { color: var(--ink); text-decoration: none; }
+#save-media-download:focus-visible { outline: 3px solid #126479; outline-offset: 4px; }
+#save-media-status { margin-bottom: 0; }

@@ -46,10 +46,8 @@
     const previous = session;
     session = null;
     stopLive(previous);
-    if (previous.url) URL.revokeObjectURL(previous.url);
     previous.shots.length = 0;
     el('strip').width = el('strip').height = 1;
-    el('download').removeAttribute('href');
   }
   function failed(s, message) {
     if (!active(s)) return;
@@ -257,21 +255,34 @@
     s.shots.length = 0;
     el('live-panel').hidden = true;
     el('result').hidden = false;
-    const download = el('download');
-    download.setAttribute('aria-disabled', 'true');
+    el('download').disabled = false;
     status('Your three-shot strip is ready. The camera is off.');
     el('title').focus({ preventScroll: true });
-    el('strip').toBlob(blob => {
-      if (!active(s)) return;
-      if (blob) {
-        s.url = URL.createObjectURL(blob);
-        download.href = s.url;
-      } else {
-        download.href = el('strip').toDataURL('image/png');
-      }
-      download.removeAttribute('aria-disabled');
-    }, 'image/png');
   }
+
+  const saveStrip = el('download');
+  if (window.ClownSave.mobile) saveStrip.textContent = 'Save strip';
+  saveStrip.addEventListener('click', async () => {
+    const s = session;
+    if (!s || s.phase !== 'done') return;
+    saveStrip.disabled = true;
+    try {
+      const strip = el('strip');
+      if (!s.stripBlob) {
+        s.stripBlob = await new Promise(resolve => strip.toBlob(resolve, 'image/png'));
+        if (!s.stripBlob && active(s)) {
+          // Some browsers can still serialize a PNG through a data URL.
+          const response = await fetch(strip.toDataURL('image/png'));
+          s.stripBlob = await response.blob();
+        }
+      }
+      if (active(s)) window.ClownSave.deliver(s.stripBlob, 'clown-booth-photo-strip.png', saveStrip);
+    } catch {
+      if (active(s)) status('Couldn’t save the strip. Try again.');
+    } finally {
+      if (active(s)) saveStrip.disabled = false;
+    }
+  });
   function countShot(s) {
     if (!active(s) || s.phase !== 'shooting') return;
     const number = s.shots.length + 1;

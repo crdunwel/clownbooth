@@ -56,6 +56,7 @@
   <link rel="stylesheet" href="share.css">
   <link rel="stylesheet" href="camera.css">
   <link rel="stylesheet" href="effects.css">
+  <link rel="stylesheet" href="save-media.css">
   <script id="asset-map" type="application/json">{}</script>
   <script defer src="assets.js"></script>
   <script defer src="mesh.js"></script>
@@ -64,6 +65,7 @@
   <script defer src="photo.js"></script>
   <script defer src="drag-points.js"></script>
   <script defer src="fit-zoom.js"></script>
+  <script defer src="save-media.js"></script>
   <script defer src="camera.js"></script>
   <script defer src="print-effects.js"></script>
   <script defer src="studio.js"></script>
@@ -143,7 +145,7 @@
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
-          <button id="save" aria-haspopup="dialog" aria-controls="download-options" data-editor-control disabled type="button" class="button download"><svg class="ico" aria-hidden="true"><use href="#download"/></svg>Download image</button>
+          <button id="save" aria-haspopup="dialog" aria-controls="download-options" data-editor-control disabled type="button" class="button download"><svg class="ico" aria-hidden="true"><use href="#download"/></svg><span id="save-label">Download image</span></button>
         </div>
       </section>
     </div>
@@ -155,7 +157,7 @@
       <div class="download-heading"><h2 id="download-title">Take it home</h2><button type="button" id="download-close" aria-label="Close downloads">×</button></div>
       <button type="button" class="export-option" data-export="print">Framed portrait <span>PNG</span></button>
       <button type="button" class="export-option" data-export="sticker">Clown sticker <span>Transparent PNG</span></button>
-      <button type="button" class="export-option" data-export="animate">Moving Polaroid <span>Animate</span></button>
+      <button type="button" class="export-option" data-export="animate">Moving Polaroid <span>Looping GIF</span></button>
     </div>
   </dialog>
 <dialog id="camera-dialog" aria-labelledby="camera-title">
@@ -192,7 +194,7 @@
       <canvas id="camera-strip" width="1" height="1" role="img" aria-label="Finished three-photo Clown Booth strip"></canvas>
       <div class="camera-actions">
         <button id="camera-retake" type="button" class="button secondary">Retake</button>
-        <a id="camera-download" class="button download" download="clown-booth-photo-strip.png">Download strip</a>
+        <button id="camera-download" type="button" class="button download">Download strip</button>
       </div>
     </div>
   </div>
@@ -213,6 +215,21 @@
     <button type="button" id="effect-download" class="button primary" disabled>Save sticker PNG</button>
   </footer>
 </dialog>
+  <dialog id="save-media-dialog" aria-labelledby="save-media-title" aria-describedby="save-media-help">
+    <div class="save-media-inner">
+      <div class="save-media-heading">
+        <h2 id="save-media-title">Save image</h2>
+        <button type="button" id="save-media-close" aria-label="Close save options">×</button>
+      </div>
+      <img id="save-media-preview" alt="Your finished Clown Booth image">
+      <p id="save-media-help"></p>
+      <div class="save-media-actions">
+        <button type="button" id="save-media-share" class="button primary" hidden>Open share sheet</button>
+        <a id="save-media-download" class="button secondary" download>Download file</a>
+      </div>
+      <p id="save-media-status" class="notice" role="status"></p>
+    </div>
+  </dialog>
   <dialog id="share-dialog" aria-labelledby="share-heading" aria-describedby="share-hint">
     <div class="share-inner">
       <div class="share-heading-row">
@@ -239,7 +256,7 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo and pick a look. The booth fits the paint to your face on your device. In a group shot, tap a face to change its look.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. Open <strong>Tools</strong> to place the points by hand or tap the photo to rotate the paint.</p><p>Choose <strong>Done</strong> to keep the fit. Download a print, sticker, or moving Polaroid, or open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo and pick a look. The booth fits the paint to your face on your device. In a group shot, tap a face to change its look.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. Open <strong>Tools</strong> to place the points by hand or tap the photo to rotate the paint.</p><p>Choose <strong>Done</strong> to keep the fit. Download a print, sticker, or looping GIF, or open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span>
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>

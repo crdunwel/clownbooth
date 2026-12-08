@@ -19,7 +19,7 @@
 #camera-strip { display: block; max-width: 100%; max-height: 57dvh; width: auto; height: auto; border: 1px solid #d8cebb; box-shadow: 1px 3px 8px #312f2426; }
 .camera-actions { justify-content: flex-end; width: 100%; }
 #camera-download { width: auto; text-decoration: none; }
-#camera-download[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+#camera-download:disabled { opacity: .55; pointer-events: none; }
 #camera-look:focus-visible, #camera-download:focus-visible { outline: 3px solid #126479; outline-offset: 3px; }
 @media (max-width: 400px) {
   .camera-tools { gap: 8px; }

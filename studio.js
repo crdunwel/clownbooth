@@ -662,6 +662,7 @@
   el('help-close').addEventListener('click', () => guide.close());
 
   const downloads = el('download-options');
+  if (window.ClownSave.mobile) el('save-label').textContent = 'Save image';
   el('save').addEventListener('click', () => downloads.showModal());
   el('download-close').addEventListener('click', () => downloads.close());
 
@@ -686,19 +687,14 @@
       if (kind === 'print') {
         const blob = await new Promise(resolve => print.toBlob(resolve, 'image/png'));
         if (!blob) throw new Error('PNG export failed');
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = name + '.png';
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        if (id !== loadId || document.querySelector('dialog[open]')) return;
+        window.ClownSave.deliver(blob, name + '.png', el('save'));
       } else {
         await window.ClownPrintEffects.open(kind, { source: snapshot(current.source),
           painted: snapshot(photo), frame: snapshot(print), photoRect: { ...printImageRect }, name });
       }
     } catch {
-      el('save-notice').textContent = 'Couldn’t make that download. Please try again.';
+      el('save-notice').textContent = 'Couldn’t save that image. Please try again.';
     }
   });
 

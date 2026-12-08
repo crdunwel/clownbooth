@@ -268,67 +268,109 @@
     return {render, width:out.width, height:out.height};
   }
 
-  const crcTable = Uint32Array.from({length:256}, (_,n) => {
-    let crc=n;
-    for(let bit=0;bit<8;bit++) crc=(crc&1) ? 0xedb88320^(crc>>>1) : crc>>>1;
-    return crc>>>0;
-  });
-  function pngChunk(type,data) {
-    const bytes=new Uint8Array(data.length+12), view=new DataView(bytes.buffer);
-    view.setUint32(0,data.length);
-    for(let i=0;i<4;i++) bytes[4+i]=type.charCodeAt(i);
-    bytes.set(data,8);
-    let crc=0xffffffff;
-    for(let i=4;i<8+data.length;i++) crc=crcTable[(crc^bytes[i])&255]^(crc>>>8);
-    view.setUint32(8+data.length,(crc^0xffffffff)>>>0);
-    return bytes;
-  }
   const png = canvas => new Promise((resolve,reject) =>
     canvas.toBlob(blob => blob ? resolve(blob) : reject(Error('PNG encoding unavailable')), 'image/png'));
   const nextFrame = () => new Promise(resolve=>setTimeout(resolve,0));
   const orbit = angle => [Math.sin(angle), .45*Math.sin(2*angle)];
-  async function animatedPNG(view, signal, onFrame) {
-    // Encode each frame losslessly using the browser's PNG encoder, preserving its
-    // filter and compressed IDAT stream. APNG adds loop and timing information.
-    const parts=[], frames=24;
-    let seq=0;
-    for(let index=0;index<frames;index++) {
-      signal.throwIfAborted();
-      const canvas=view.render(...orbit(index*2*Math.PI/frames));
-      const encoded=new Uint8Array(await (await png(canvas)).arrayBuffer());
-      const read=new DataView(encoded.buffer);
-      if(index===0) parts.push(encoded.slice(0,8));
-      for(let pos=8;pos<encoded.length;) {
-        const length=read.getUint32(pos);
-        const type=String.fromCharCode(...encoded.subarray(pos+4,pos+8));
-        const data=encoded.subarray(pos+8,pos+8+length);
-        if(type==='IHDR') {
-          if(index===0) {
-            parts.push(pngChunk('IHDR', data));
-            const anim=new Uint8Array(8); new DataView(anim.buffer).setUint32(0,frames);
-            parts.push(pngChunk('acTL',anim));
-          }
-          const ctrl=new Uint8Array(26), fields=new DataView(ctrl.buffer);
-          fields.setUint32(0,seq++);fields.setUint32(4,canvas.width);fields.setUint32(8,canvas.height);
-          fields.setUint16(20,1);fields.setUint16(22,10);
-          parts.push(pngChunk('fcTL',ctrl));
-        } else if(type==='IDAT') {
-          if(index===0) parts.push(pngChunk('IDAT',data));
-          else {
-            const frameData=new Uint8Array(4+data.length);
-            new DataView(frameData.buffer).setUint32(0,seq++);
-            frameData.set(data,4); parts.push(pngChunk('fdAT',frameData));
-          }
-        } else if(index===0 && ['PLTE','tRNS','iCCP','sRGB','gAMA','cHRM'].includes(type)) {
-          parts.push(pngChunk(type,data));
+  // Quantize once so stationary colors (especially the print's lettering) stay
+  // identical across frames. An unused palette index skips unchanged pixels.
+  function runGifWorker() {
+    const codec = self.exports;
+    const encoder = codec.GIFEncoder();
+    const colorCache = new Uint16Array(64 * 64 * 64);
+    let palette, previous;
+
+    function indexFrame(pixels) {
+      const indices = new Uint8Array(pixels.length / 4);
+      for (let p = 0; p < indices.length; p++) {
+        const i = p * 4;
+        // Six bits per channel keeps the lookup small and deterministic.
+        const r = pixels[i] >>> 2, g = pixels[i + 1] >>> 2, b = pixels[i + 2] >>> 2;
+        const key = (r << 12) | (g << 6) | b;
+        if (!colorCache[key]) {
+          colorCache[key] = 1 + codec.nearestColorIndex(palette, [r * 4 + 2, g * 4 + 2, b * 4 + 2]);
         }
-        pos+=12+length;
+        indices[p] = colorCache[key] - 1;
       }
-      onFrame(index+1,frames);
-      await nextFrame();
+      return indices;
     }
-    parts.push(pngChunk('IEND',new Uint8Array()));
-    return new Blob(parts,{type:'image/apng'});
+
+    self.onmessage = ({data}) => {
+      try {
+        const {pixels, width, height, last} = data;
+        const first = !palette;
+        if (first) palette = codec.quantize(pixels, 255, {format: 'rgb565'});
+        const indices = indexFrame(pixels);
+        const transparentIndex = palette.length;
+        const frame = indices.slice();
+        if (previous) {
+          for (let p = 0; p < frame.length; p++) {
+            if (frame[p] === previous[p]) frame[p] = transparentIndex;
+          }
+        }
+        previous = indices;
+        encoder.writeFrame(frame, width, height, {
+          palette: first ? palette.concat([[0, 0, 0]]) : undefined,
+          delay: 100, repeat: 0, dispose: 1, transparent: !first, transparentIndex
+        });
+        if (last) {
+          encoder.finish();
+          const bytes = encoder.bytesView();
+          self.postMessage({bytes}, [bytes.buffer]);
+        } else {
+          self.postMessage({ready: true});
+        }
+      } catch (error) {
+        self.postMessage({error: error.message || 'GIF encoding failed'});
+      }
+    };
+  }
+
+  async function animatedGif(view, signal, onFrame) {
+    const response = await fetch(asset('gifenc.js'), {signal});
+    if (!response.ok) throw Error('Could not open GIF encoder');
+    const codec = await response.blob();
+    signal.throwIfAborted();
+    // Inline the local codec into its worker so portable file:// pages work too.
+    const program = URL.createObjectURL(new Blob([
+      'self.exports = {};\n', codec, '\n;(', runGifWorker.toString(), ')();'
+    ], {type: 'text/javascript'}));
+    const frameCount = 24;
+    let worker;
+    try {
+      worker = new Worker(program);
+      return await new Promise((resolve, reject) => {
+        const abort = () => reject(new DOMException('Closed', 'AbortError'));
+        signal.addEventListener('abort', abort, {once: true});
+        let completed = 0;
+        function sendFrame() {
+          const canvas = view.render(...orbit(completed * 2 * Math.PI / frameCount));
+          const {width, height} = canvas;
+          const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+          worker.postMessage({pixels, width, height, last: completed + 1 === frameCount}, [pixels.buffer]);
+        }
+        function fail(error) {
+          signal.removeEventListener('abort', abort);
+          reject(error);
+        }
+        worker.onerror = () => fail(Error('Could not run GIF encoder'));
+        worker.onmessage = ({data}) => {
+          if (signal.aborted) return;
+          if (data.error) { fail(Error(data.error)); return; }
+          onFrame(++completed, frameCount);
+          if (data.bytes) {
+            signal.removeEventListener('abort', abort);
+            resolve(new Blob([data.bytes], {type: 'image/gif'}));
+          } else {
+            try { sendFrame(); } catch (error) { fail(error); }
+          }
+        };
+        try { sendFrame(); } catch (error) { fail(error); }
+      });
+    } finally {
+      worker?.terminate();
+      URL.revokeObjectURL(program);
+    }
   }
 
   function display(canvas) {
@@ -421,7 +463,7 @@
     active=state;
     stage.dataset.kind=kind;
     $('effect-title').textContent=animate?'Moving Polaroid':'Portrait sticker';
-    download.textContent=animate?'Save animated PNG':'Save sticker PNG';
+    download.textContent=animate?'Save animated GIF':'Save sticker PNG';
     preview.setAttribute('aria-label',animate?'Moving framed portrait. Drag or use arrow keys to tilt.':'Clown portrait sticker on a transparent background');
     if(animate) preview.tabIndex=0; else preview.removeAttribute('tabindex');
     if(!dialog.open) dialog.showModal();
@@ -471,18 +513,14 @@
     stopPlaying();
     try {
       if(!state.blob) state.blob=state.sticker ? await png(state.sticker) :
-        await animatedPNG(state.view,state.controller.signal,(n,total)=>{
+        await animatedGif(state.view,state.controller.signal,(n,total)=>{
           if(active===state && (n===1 || n%4===0)) status.textContent='Preparing the loop… '+Math.round(n*100/total)+'%';
         });
       if(active!==state || !dialog.open) return;
-      const link=document.createElement('a');
-      const url=URL.createObjectURL(state.blob);
-      link.href=url;
       const base=String(state.snapshot.name||'clown-booth').replace(/\.[a-z0-9]{1,5}$/i,'').replace(/[\\/:*?"<>|]/g,'-');
-      link.download=base+(state.sticker?'-sticker.png':'-moving.apng');
-      document.body.append(link);link.click();link.remove();
-      setTimeout(()=>URL.revokeObjectURL(url),60000);
-      status.textContent=state.sticker?'Sticker PNG ready.':'Your looping animated PNG is ready.';
+      const filename=base+(state.sticker?'-sticker.png':'-moving.gif');
+      status.textContent=state.sticker?'Sticker PNG ready.':'Your looping GIF is ready.';
+      await window.ClownSave.deliver(state.blob, filename, download);
     } catch(error) {
       if(active===state && !state.controller.signal.aborted) status.textContent='Couldn’t create the download. Try saving again.';
     } finally {
