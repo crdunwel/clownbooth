@@ -113,18 +113,20 @@
     const short = Math.min(width, height);
     const distanceToTap = f => Math.hypot(f.anchors.nose.x - point.x, f.anchors.nose.y - point.y);
     const nearby = [...knownFaces].sort((a, b) => distanceToTap(a) - distanceToTap(b))[0];
-    const sides = [short * 0.12, short * 0.06, short * 0.25, short * 0.5, short, 32];
-    if (nearby) sides.unshift(eyeSpan(nearby) * 7.5);
+    const localSide = nearby ? eyeSpan(nearby) * 7.5 : short * 0.12;
+    const sides = [localSide, short * 0.12, short * 0.06, short * 0.25, short * 0.5, short, 32];
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 256;
     const ctx = canvas.getContext('2d');
     let best = null, bestDistance = 1;
     // A tight crop can separate overlapping faces. Larger fields of view cover
     // taps on close-ups. Outside the image, pad the crop to keep the tap centered.
-    for (const side of new Set(sides.map(value => Math.max(24, 8 * Math.round(value / 8))))) {
+    async function scan(size, shiftX = 0, shiftY = 0) {
       await new Promise(resolve => setTimeout(resolve, 0));
       signal?.throwIfAborted();
-      const x = point.x - side / 2, y = point.y - side / 2;
+      const side = Math.max(24, Math.round(size));
+      const x = Math.round(point.x + shiftX * side - side / 2);
+      const y = Math.round(point.y + shiftY * side - side / 2);
       ctx.fillStyle = '#a5a5a5';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(source, x, y, side, side, 0, 0, canvas.width, canvas.height);
@@ -136,6 +138,15 @@
           best = face;
           bestDistance = distance;
         }
+      }
+    }
+    for (const side of new Set(sides.map(Math.round))) await scan(side);
+    // Moving the crop a fraction of a face can separate a partly obscured
+    // head from its neighbor. Each candidate must still contain the original tap.
+    if (!best) {
+      for (const [dx, dy] of [[0, -0.1], [-0.1, -0.08], [0.1, -0.08], [0, 0.1]]) {
+        await scan(localSide, dx, dy);
+        if (best) break;
       }
     }
     return best;
