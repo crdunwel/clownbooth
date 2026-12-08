@@ -1,6 +1,8 @@
 # Clown Booth
 
-Upload a portrait and pick a clown look. The booth estimates placement and feature sizes on your device, follows head tilt, and adjusts the paint for partial side turns. Tap a dot to resize that feature or drag it into place. Choose Done to use the same fit across all six looks and download a framed PNG. Group shots favor the largest detected face. If the booth misses, you can place four points by hand.
+Upload a portrait, choose a clown look, and drag either eye, the nose, or the mouth to fine-tune it. The booth fits a 478-point face mesh to the photo. Moving the four controls reshapes the surrounding paint. If a face cannot be measured, the booth uses the same four controls to fit a neutral mesh.
+
+In group photos, each detected face starts with its own look. Tap a face to edit its style, fit, and intensity. Choose **Download image** for a framed PNG, a transparent clown sticker, or a moving Polaroid. **Live booth** applies makeup through the camera and takes three photos for a strip using a wink or the shutter button. All photo and video processing runs on your device.
 
 [Open Clown Booth](https://clownbooth.com/)
 
@@ -18,7 +20,9 @@ The build creates two editions.
 - `dist/` contains the static website. It includes the first-paint preview, separately cached sample portrait, and content-versioned JavaScript, CSS, and illustrations. Serve it with `python3 -m http.server 8000 --directory dist` and open [localhost:8000](http://localhost:8000).
 - `offline/clown-booth.html` is the portable editor. Open it directly from disk to use the sample, edit a local photo, and export a framed PNG without an internet connection.
 
-The build uses esbuild for minification. The website loads its bundled BlazeFace detector on the first photo upload. It runs entirely in the browser, including in the offline edition. The model and runtime ship with their [third-party notices](assets/detector/THIRD-PARTY.txt). To develop against the source, serve the repository with `python3 -m http.server 8000`.
+The build uses esbuild. It hosts the models and browser engines alongside the app and loads them on demand. The portable HTML embeds the same assets for offline use. On-device camera capture requires camera permission and a browser context that allows camera access, such as HTTPS or localhost. To develop against the source, serve the repository with `python3 -m http.server 8000`.
+
+See the bundled notices under `assets/vision/` (face mesh and shared MediaPipe runtime), `assets/effects/` (segmentation and depth), and `assets/detector/` (lightweight placement fallback).
 
 ## Deploy
 

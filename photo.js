@@ -311,6 +311,19 @@
 
   async function fit(canvas) {
     if (Math.min(canvas.width, canvas.height) >= 24) {
+      let timer;
+      try {
+        // Let the first photo use basic placement if the model download stalls.
+        const faces = await Promise.race([
+          window.ClownMesh.detect(canvas),
+          new Promise(resolve => { timer = setTimeout(() => resolve([]), 15000); }),
+        ]);
+        if (faces.length) return { faces, anchors: faces[0].anchors, sizes: measureSizes(canvas, faces[0].anchors), estimated: true, detected: true };
+      } catch {
+        // A browser without the dense runtime can still use the four-point detector.
+      } finally {
+        clearTimeout(timer);
+      }
       try {
         const detector = await loadDetector();
         const face = await detector?.detect(canvas);

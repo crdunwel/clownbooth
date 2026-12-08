@@ -1,0 +1,208 @@
+(() => {
+  'use strict';
+
+  const base = 'assets/vision/';
+  const url = file => window.ClownAssets?.url(base + file) ?? new URL(base + file, document.baseURI).href;
+  let sdkPromise, initialization = Promise.resolve();
+  function load() {
+    if (!sdkPromise) sdkPromise = import(url('vision.mjs')).then(sdk => ({
+      sdk, fileset: { wasmLoaderPath: url('vision-loader.js'), wasmBinaryPath: url('vision.wasm') }
+    })).catch(error => { sdkPromise = null; throw error; });
+    return sdkPromise;
+  }
+  // MediaPipe creates a temporary global ModuleFactory while each task initializes.
+  function create(factory) {
+    const next = initialization.then(load).then(({ sdk, fileset }) => factory(sdk, fileset));
+    initialization = next.catch(() => {});
+    return next;
+  }
+  window.ClownVision = { load, create };
+
+  const engines = new Map();
+  let weights, lastTimestamp = -1;
+  function model(mode) {
+    if (!engines.has(mode)) {
+      const task = create(async (sdk, fileset) => {
+        if (!weights) weights = fetch(url('face_landmarker.task')).then(response => {
+          if (!response.ok) throw Error('Face mesh unavailable.');
+          return response.arrayBuffer();
+        }).catch(error => { weights = null; throw error; });
+        return sdk.FaceLandmarker.createFromOptions(fileset, {
+          baseOptions: { modelAssetBuffer: new Uint8Array(await weights), delegate: 'CPU' },
+          runningMode: mode, numFaces: 8, outputFaceBlendshapes: true,
+          outputFacialTransformationMatrixes: true
+        });
+      });
+      engines.set(mode, task);
+      task.catch(() => { if (engines.get(mode) === task) engines.delete(mode); });
+    }
+    return engines.get(mode);
+  }
+
+  const features = ['leftEye', 'rightEye', 'nose', 'mouth'];
+  function average(mesh, indices) {
+    let x = 0, y = 0;
+    for (const i of indices) { x += mesh[i].x; y += mesh[i].y; }
+    return { x: x / indices.length, y: y / indices.length };
+  }
+  function faceFromMesh(mesh, categories = [], pose = null) {
+    const right = average(mesh, [33, 133, 159, 145]);
+    const left = average(mesh, [263, 362, 386, 374]);
+    const swapped = left.x < right.x;
+    const scores = Object.fromEntries(categories.map(item => [item.categoryName, item.score]));
+    return {
+      anchors: { leftEye: swapped ? left : right, rightEye: swapped ? right : left,
+        nose: { x: mesh[1].x, y: mesh[1].y }, mouth: average(mesh, [13, 14]) },
+      mesh, swapped, pose,
+      blinkLeft: scores[swapped ? 'eyeBlinkLeft' : 'eyeBlinkRight'] || 0,
+      blinkRight: scores[swapped ? 'eyeBlinkRight' : 'eyeBlinkLeft'] || 0,
+      smile: Math.max(scores.mouthSmileLeft || 0, scores.mouthSmileRight || 0),
+      jawOpen: scores.jawOpen || 0
+    };
+  }
+
+  function readFaces(result, x, y, w, h) {
+    return result.faceLandmarks.filter(mesh => mesh.length === 478).map((mesh, i) => faceFromMesh(
+      mesh.map(p => ({ x: x + p.x * w, y: y + p.y * h, z: p.z * w })),
+      result.faceBlendshapes[i]?.categories, result.facialTransformationMatrixes[i]?.data
+    ));
+  }
+  function eyeSpan(face) {
+    const { leftEye, rightEye } = face.anchors;
+    return Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y);
+  }
+  function sameFace(a, b) {
+    const d = Math.min(eyeSpan(a), eyeSpan(b));
+    return Math.hypot(a.anchors.nose.x - b.anchors.nose.x, a.anchors.nose.y - b.anchors.nose.y) < 0.85 * d;
+  }
+  function offsets(full, size) {
+    const count = Math.min(5, Math.ceil((full - size) / (0.78 * size)) + 1);
+    return Array.from({ length: count }, (_, i) => count === 1 ? 0 : (full - size) * i / (count - 1));
+  }
+
+  async function detect(source, mode = 'IMAGE', timestamp = performance.now()) {
+    const width = source.videoWidth || source.naturalWidth || source.width;
+    const height = source.videoHeight || source.naturalHeight || source.height;
+    if (!width || !height) return [];
+    const video = mode === 'VIDEO';
+    const task = await model(video ? 'VIDEO' : 'IMAGE');
+    if (video) {
+      lastTimestamp = Math.max(Number.isFinite(timestamp) ? timestamp : performance.now(), lastTimestamp + 1);
+      return readFaces(task.detectForVideo(source, lastTimestamp), 0, 0, width, height)
+        .sort((a, b) => eyeSpan(b) - eyeSpan(a));
+    }
+    const faces = readFaces(task.detect(source), 0, 0, width, height);
+    // A second, bounded crop pass picks up smaller faces in group portraits.
+    // Use the original photo only as a source, so all returned coordinates stay in its pixel space.
+    const short = Math.min(width, height);
+    if (short >= 260 && !(faces.length === 1 && eyeSpan(faces[0]) > short * 0.29)) {
+      const tile = Math.min(short, Math.max(220, short * 0.68));
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = Math.min(384, Math.round(tile));
+      const ctx = canvas.getContext('2d');
+      for (const top of offsets(height, tile)) for (const left of offsets(width, tile)) {
+        ctx.drawImage(source, left, top, tile, tile, 0, 0, canvas.width, canvas.height);
+        const candidates = readFaces(task.detect(canvas), left, top, tile, tile);
+        for (const face of candidates) {
+          if (faces.length < 8 && !faces.some(existing => sameFace(existing, face))) faces.push(face);
+        }
+      }
+    }
+    return faces.sort((a, b) => eyeSpan(b) - eyeSpan(a));
+  }
+
+  function closeVideo() {
+    const task = engines.get('VIDEO');
+    engines.delete('VIDEO');
+    if (task) task.then(engine => engine.close()).catch(() => {});
+  }
+
+  function warp(face, edited) {
+    if (face?.mesh?.length !== 478 || !edited || !face.anchors) return null;
+    const src = features.map(k => face.anchors[k]);
+    const dst = features.map(k => edited[k]);
+    if (![...src, ...dst].every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return null;
+    if (src.every((p, i) => p.x === dst[i].x && p.y === dst[i].y)) return face.mesh;
+    const mean = points => ({ x: points.reduce((v,p) => v+p.x,0)/4, y: points.reduce((v,p) => v+p.y,0)/4 });
+    const a = mean(src), b = mean(dst);
+    let variance = 0, dot = 0, cross = 0;
+    for (let i = 0; i < 4; i++) {
+      const x = src[i].x - a.x, y = src[i].y - a.y, u = dst[i].x - b.x, v = dst[i].y - b.y;
+      variance += x*x + y*y; dot += x*u + y*v; cross += x*v - y*u;
+    }
+    if (variance < 1e-10) return null;
+    const cos = dot/variance, sin = cross/variance, scale = Math.hypot(cos,sin);
+    const rigid = p => ({ x: b.x + (p.x-a.x)*cos - (p.y-a.y)*sin, y: b.y + (p.x-a.x)*sin + (p.y-a.y)*cos });
+    const delta = src.map((p,i) => { const q = rigid(p); return { x: dst[i].x-q.x, y: dst[i].y-q.y }; });
+    // Similarity exactly preserves whole-face rotation and scale. Inverse-distance residuals
+    // let an edited feature carry its immediate neighbors without a seam between controls.
+    return face.mesh.map(p => {
+      const q = rigid(p);
+      let dx = 0, dy = 0, sum = 0;
+      for (let i=0; i<4; i++) {
+        const d2 = (p.x-src[i].x)**2 + (p.y-src[i].y)**2;
+        if (d2 < variance*1e-14) return { ...dst[i], z: p.z * scale };
+        const weight = 1/(d2*d2);
+        sum += weight; dx += delta[i].x*weight; dy += delta[i].y*weight;
+      }
+      return { x: q.x + dx/sum, y: q.y + dy/sum, z: p.z*scale };
+    });
+  }
+
+  // Neutral 478-point template measured on the included 1000px public-domain sample.
+  // Signed 16-bit eighth-pixels pack the three axes. Decode only for manual/sample use.
+  const referencePacked =
+    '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';
+  let reference;
+  function referenceFace() {
+    if (!reference) {
+      const bytes = Uint8Array.from(atob(referencePacked), c => c.charCodeAt(0));
+      const view = new DataView(bytes.buffer);
+      const mesh = Array.from({ length: 478 }, (_, i) => ({
+        x: view.getInt16(i * 6, true) / 8000,
+        y: view.getInt16(i * 6 + 2, true) / 8000,
+        z: view.getInt16(i * 6 + 4, true) / 8000
+      }));
+      reference = { ...faceFromMesh(mesh), inferred: true };
+    }
+    return reference;
+  }
+
+  window.ClownMesh = { detect, warp, referenceFace, closeVideo };
+})();

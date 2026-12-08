@@ -1,2 +1,7 @@
 # The readable detector source lives in detector/landmarks.js.
 assets/detector/landmarks.js -diff linguist-generated=true
+# Third-party model assets and generated browser runtime files.
+assets/vision/*.mjs -diff linguist-vendored=true
+assets/vision/*.js -diff linguist-vendored=true
+assets/effects/tf.min.js -diff linguist-vendored=true
+assets/effects/portrait-depth.json -diff linguist-generated=true

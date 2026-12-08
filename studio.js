@@ -37,6 +37,9 @@
     return sampleLoading;
   }
   let current = null;
+  let activeFace = null;
+  let printImageRect = null;
+  const targets = el('face-targets');
   let look = 'classic';
   let after = true;
   let loadId = 0;
@@ -73,18 +76,26 @@
       [name, turnPoint(anchors[name], anchors.nose, degrees)]));
   }
 
-  function renderPortrait(canvas, anchors, baseSizes = current.baseSizes, adjustments = current.adjustments) {
+  function renderPortrait(canvas, anchors, baseSizes = activeFace.baseSizes, adjustments = activeFace.adjustments) {
     const ctx = canvas.getContext('2d');
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.scale(canvas.width / photo.width, canvas.height / photo.height);
     ctx.drawImage(current.source, 0, 0, photo.width, photo.height);
     if (anchors) {
-      const sizes = {};
-      for (const feature of [...featureNames, 'cheeks']) {
-        sizes[feature] = (baseSizes[feature] ?? 1) * (adjustments[feature] ?? 1) * (adjustments.all ?? 1);
+      // Paint smaller faces first so the foreground face wins any overlap.
+      for (let i = current.faces.length - 1; i >= 0; i--) {
+        const face = current.faces[i];
+        const selected = face === activeFace;
+        const base = selected ? baseSizes : face.baseSizes;
+        const edits = selected ? adjustments : face.adjustments;
+        const sizes = {};
+        for (const feature of [...featureNames, 'cheeks']) {
+          sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
+        }
+        const points = selected ? anchors : turnAnchors(face.anchors, face.rotation);
+        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, face.geometry);
       }
-      window.ClownPaint.draw(ctx, anchors, look, el('amount').valueAsNumber / 100, sizes);
     }
     ctx.restore();
   }
@@ -108,7 +119,8 @@
     ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = scale === 1 || Math.min(photo.width, photo.height) > 32;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(photo, Math.floor((width - imageWidth) / 2), edge, imageWidth, imageHeight);
+    printImageRect = { x: Math.floor((width - imageWidth) / 2), y: edge, width: imageWidth, height: imageHeight };
+    ctx.drawImage(photo, printImageRect.x, edge, imageWidth, imageHeight);
 
     const center = width / 2;
     const titleY = photoBottom + paperWidth * 0.061;
@@ -130,11 +142,12 @@
 
   function draw() {
     if (!current) return;
-    renderPortrait(photo, after ? turnAnchors(current.anchors, current.rotation) : null);
-    const label = after ? styles[look] : 'The Original';
+    renderPortrait(photo, after ? turnAnchors(activeFace.anchors, activeFace.rotation) : null);
+    const label = !after ? 'The Original' : current.faces.length > 1 ? 'The Whole Circus' : styles[look];
     framePrint(label);
     print.hidden = false;
     el('sample-print').hidden = true;
+    updateFaceTargets();
     el('caption').textContent = label;
     print.setAttribute('aria-label', label + ', ' + current.name + '. ' + el('print-credit').textContent);
   }
@@ -152,11 +165,66 @@
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}) {
-    current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, detected, baseSizes, adjustments: {}, pickedLook: false, manuallyPlaced: false };
+  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = []) {
+    const looks = Object.keys(styles);
+    const firstLook = looks.indexOf(look);
+    const fallback = { anchors };
+    const faces = (detectedFaces.length ? detectedFaces : [fallback]).map((result, i) => ({
+      anchors: result.anchors, guideAnchors: result.anchors, rotation: 0, adjustments: {},
+      geometry: result.mesh ? result : window.ClownMesh.referenceFace(),
+      baseSizes: i === 0 ? baseSizes : window.ClownPhoto.measureSizes(source, result.anchors),
+      look: looks[(firstLook + i) % looks.length], intensity: el('amount').valueAsNumber,
+      manuallyPlaced: false
+    }));
+    current = { source, name, isSample, detected, pickedLook: false, faces };
+    activeFace = faces[0];
     photo.width = source.naturalWidth || source.width;
     photo.height = source.naturalHeight || source.height;
+    targets.replaceChildren();
+    targets.hidden = faces.length < 2;
+    el('group-hint').hidden = faces.length < 2;
+    if (faces.length > 1) {
+      faces.forEach((face, i) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'face-target';
+        const number = document.createElement('span');
+        number.textContent = i + 1;
+        button.append(number);
+        button.addEventListener('click', () => {
+          if (el('preview').getAttribute('aria-busy') === 'true') return;
+          activeFace = face;
+          look = face.look;
+          el('amount').value = face.intensity;
+          syncAmount();
+          displayLook();
+          compare(true);
+        });
+        targets.append(button);
+      });
+    }
   }
+
+  function updateFaceTargets() {
+    if (targets.hidden || !printImageRect) return;
+    targets.style.width = print.clientWidth + 'px';
+    targets.style.height = print.clientHeight + 'px';
+    const r = printImageRect;
+    current.faces.forEach((face, i) => {
+      const button = targets.children[i];
+      const a = face.anchors;
+      const span = Math.max(8, Math.hypot(a.rightEye.x - a.leftEye.x, a.rightEye.y - a.leftEye.y));
+      const x = (a.leftEye.x + a.rightEye.x + a.nose.x) / 3;
+      const y = (a.mouth.y + (a.leftEye.y + a.rightEye.y) / 2) / 2;
+      button.style.left = 100 * (r.x + x / photo.width * r.width) / print.width + '%';
+      button.style.top = 100 * (r.y + y / photo.height * r.height) / print.height + '%';
+      button.style.width = 100 * span * 1.9 * r.width / (photo.width * print.width) + '%';
+      button.style.height = 100 * span * 2.1 * r.height / (photo.height * print.height) + '%';
+      button.setAttribute('aria-label', 'Edit face ' + (i + 1) + ', ' + styles[face.look]);
+      button.setAttribute('aria-pressed', String(face === activeFace));
+    });
+  }
+  new ResizeObserver(updateFaceTargets).observe(print);
 
   // The first print is already painted in the HTML. Load its editable photo
   // only when somebody changes the sample, opens placement, or downloads it.
@@ -174,12 +242,12 @@
     }
   }
 
-  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}) {
+  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = []) {
     if (fitDialog.open) {
       placementTrigger = null;
       fitDialog.close();
     }
-    setPortrait(source, anchors, name, isSample, detected, baseSizes);
+    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces);
     displayLook();
     el('look-intro').textContent = isSample ? 'Pick a look to check the fit.' :
       (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
@@ -229,9 +297,9 @@
       // Give the progress message a frame before cached detection starts CPU work.
       await new Promise(resolve => setTimeout(resolve, 20));
       if (id !== loadId) return;
-      const { anchors, detected, sizes } = await window.ClownPhoto.fit(source);
+      const { anchors, detected, sizes, faces } = await window.ClownPhoto.fit(source);
       if (id !== loadId) return;
-      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true, sizes);
+      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true, sizes, faces);
     } catch (error) {
       if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that photo. Try a JPG, PNG, or WebP.';
     } finally {
@@ -244,6 +312,7 @@
     event.target.value = '';
     upload(file);
   });
+  el('live-camera').addEventListener('click', event => window.ClownCamera.open(look, event.currentTarget));
   el('upload-photo').addEventListener('click', () => el('file').click());
   el('restore').addEventListener('click', useSample);
   const dropBanner = document.querySelector('.drop-banner');
@@ -257,7 +326,7 @@
     event.preventDefault();
     dragDepth = 0;
     dropBanner.hidden = true;
-    if (!fitDialog.open && !guide.open) upload(event.dataTransfer.files[0]);
+    if (!document.querySelector('dialog[open]')) upload(event.dataTransfer.files[0]);
   });
   el('preview').addEventListener('dragenter', event => {
     if (!hasFiles(event)) return;
@@ -272,6 +341,8 @@
   el('before').addEventListener('click', () => compare(false));
   el('after').addEventListener('click', () => compare(true));
   function displayLook() {
+    if (current.faces.length > 1) el('group-hint').textContent =
+      'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' + current.faces.length + ' · Tap a face to switch.';
     for (const card of styleCards) card.setAttribute('aria-pressed', String(card.dataset.look === look));
     el('look-intro').hidden = current.pickedLook;
     el('choose-next').hidden = current.pickedLook || current.isSample;
@@ -284,7 +355,7 @@
       if (!await portraitReady() || id !== loadId || document.querySelector('dialog[open]')) return;
       const firstPick = !current.pickedLook;
       current.pickedLook = true;
-      look = card.dataset.look;
+      look = activeFace.look = card.dataset.look;
       displayLook();
       compare(true);
       if (firstPick) openPlacement(event.detail === 0, card);
@@ -305,6 +376,7 @@
   }
   syncAmount();
   el('amount').addEventListener('input', () => {
+    if (activeFace) activeFace.intensity = el('amount').valueAsNumber;
     syncAmount();
     compare(true);
   });
@@ -323,7 +395,7 @@
     const name = featureNames[index];
     el('fit-target-label').textContent = 'Your photo · tap ' + ['the left pupil', 'the right pupil', 'the nose tip', 'the mouth center'][index];
     el('fit-feature').textContent = title;
-    const needsHelp = !index && !current.isSample && !current.detected && !current.manuallyPlaced;
+    const needsHelp = !index && !current.isSample && !current.detected && !activeFace.manuallyPlaced;
     el('fit-prompt').textContent = needsHelp ? 'The booth couldn’t locate all four features. ' + hint : hint;
     el('fit-count').textContent = 'Step ' + (index + 1) + ' of ' + fitSteps.length;
     Array.from(el('fit-progress').children).forEach((bar, i) => {
@@ -338,7 +410,7 @@
     el('fit-surface').setAttribute('aria-label', 'Place ' + title.toLowerCase() + ' on your photo');
     el('fit-back').disabled = index === 0;
     el('fit-use-current').hidden = index !== 0;
-    if (!cursor) cursor = { ...current.guideAnchors[name] };
+    if (!cursor) cursor = { ...activeFace.guideAnchors[name] };
     drawFitMarks();
   }
 
@@ -504,12 +576,12 @@
     fitPhoto.height = photo.height;
     fitView.reset();
     el('fit-surface').style.setProperty('--fit-aspect', fitPhoto.width / fitPhoto.height);
-    draftBaseSizes = current.baseSizes;
-    draftAdjustments = { ...current.adjustments };
+    draftBaseSizes = activeFace.baseSizes;
+    draftAdjustments = { ...activeFace.adjustments };
     fitDialog.showModal();
-    if (current.isSample || current.manuallyPlaced || current.detected) {
-      startRefining(current.anchors, current.rotation);
-      fitView.frameFace(turnAnchors(current.anchors, current.rotation), photo.width, photo.height);
+    if (current.isSample || activeFace.manuallyPlaced || current.detected) {
+      startRefining(activeFace.anchors, activeFace.rotation);
+      fitView.frameFace(turnAnchors(activeFace.anchors, activeFace.rotation), photo.width, photo.height);
     } else startGuide(keyboard);
   }
   el('place').addEventListener('click', async event => {
@@ -553,17 +625,17 @@
     el('fit-surface').focus({ preventScroll: true });
   });
   el('fit-use-current').addEventListener('click', () => {
-    draftBaseSizes = current.baseSizes;
-    startRefining(current.anchors, current.rotation);
+    draftBaseSizes = activeFace.baseSizes;
+    startRefining(activeFace.anchors, activeFace.rotation);
   });
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-apply').addEventListener('click', () => {
     if (!draftAnchors) return;
-    current.anchors = draftAnchors;
-    current.rotation = draftRotation;
-    current.baseSizes = draftBaseSizes;
-    current.adjustments = draftAdjustments;
-    current.manuallyPlaced = true;
+    activeFace.anchors = draftAnchors;
+    activeFace.rotation = draftRotation;
+    activeFace.baseSizes = draftBaseSizes;
+    activeFace.adjustments = draftAdjustments;
+    activeFace.manuallyPlaced = true;
     if (!current.pickedLook) el('look-intro').textContent = 'Pick a look to use this fit.';
     el('placement-tip').textContent = 'Fit saved.';
     fitDialog.close();
@@ -589,25 +661,45 @@
   el('help-open').addEventListener('click', () => guide.showModal());
   el('help-close').addEventListener('click', () => guide.close());
 
-  el('save').addEventListener('click', async () => {
-    if (!await portraitReady()) return;
+  const downloads = el('download-options');
+  el('save').addEventListener('click', () => downloads.showModal());
+  el('download-close').addEventListener('click', () => downloads.close());
+
+  function snapshot(source) {
+    const copy = document.createElement('canvas');
+    copy.width = source.naturalWidth || source.width;
+    copy.height = source.naturalHeight || source.height;
+    copy.getContext('2d').drawImage(source, 0, 0);
+    return copy;
+  }
+
+  downloads.addEventListener('click', async event => {
+    const kind = event.target.closest('button')?.dataset.export;
+    if (!kind) return;
+    downloads.close();
+    const id = loadId;
+    if (!await portraitReady() || id !== loadId) return;
     const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
-    const filename = base + '-' + (after ? look : 'original') + '.png';
-    const failed = () => { el('save-notice').textContent = 'Couldn’t save this portrait. Try opening a photo again.'; };
+    const name = base + '-' + (!after ? 'original' : current.faces.length > 1 ? 'group' : look);
     draw();
     try {
-      print.toBlob(blob => {
-        if (!blob) return failed();
-        const url = URL.createObjectURL(blob);
+      if (kind === 'print') {
+        const blob = await new Promise(resolve => print.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('PNG export failed');
         const link = document.createElement('a');
-        link.href = url;
-        link.download = filename;
+        link.href = URL.createObjectURL(blob);
+        link.download = name + '.png';
         document.body.append(link);
         link.click();
         link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 60000);
-      }, 'image/png');
-    } catch { failed(); }
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      } else {
+        await window.ClownPrintEffects.open(kind, { source: snapshot(current.source),
+          painted: snapshot(photo), frame: snapshot(print), photoRect: { ...printImageRect }, name });
+      }
+    } catch {
+      el('save-notice').textContent = 'Couldn’t make that download. Please try again.';
+    }
   });
 
   for (const control of document.querySelectorAll('[data-editor-control]')) control.disabled = false;

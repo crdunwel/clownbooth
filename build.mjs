@@ -67,7 +67,40 @@ const resources = new Map(await Promise.all([...paths].map(async path => {
   return [path, { url, data: 'data:' + resourceTypes[extname(path)] + ';base64,' + bytes.toString('base64') }];
 })));
 
-let web = mapResources(source, path => resources.get(path).url);
+// Optional inference engines have independent downloads and must never be
+// preloaded with the studio. Both editions resolve the same logical paths.
+const assetMapTag = '<script id="asset-map" type="application/json">{}</script>';
+const lazyTypes = { '.mjs': 'text/javascript', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
+const webAssets = {}, offlineAssets = {};
+const embeddedAssets = [], modelNotices = [];
+
+async function addModelDirectory(dir) {
+  for (const entry of (await readdir(join(root, dir), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+    const path = dir + '/' + entry.name;
+    if (entry.isDirectory()) { await addModelDirectory(path); continue; }
+    const bytes = await read(path);
+    if (/\.(txt|md)$/i.test(path) || /\/LICENSE[^/]*$/.test(path)) {
+      webFiles.set(path, bytes);
+      modelNotices.push(bytes.toString());
+      continue;
+    }
+    const url = versioned(path, bytes);
+    webFiles.set(url, bytes);
+    webAssets[path] = url;
+    const id = 'model-file-' + embeddedAssets.length;
+    offlineAssets[path] = '#' + id;
+    const mime = lazyTypes[extname(path)] || 'application/octet-stream';
+    embeddedAssets.push('<script type="application/octet-stream" id="' + id + '" data-mime="' + mime + '">' + bytes.toString('base64') + '</script>');
+  }
+}
+for (const dir of ['assets/vision', 'assets/effects']) await addModelDirectory(dir);
+
+function withManifest(html, assets) {
+  if (!html.includes(assetMapTag)) throw new Error('Missing deferred asset manifest');
+  return html.replace(assetMapTag, () => assetMapTag.replace('{}', JSON.stringify(assets)));
+}
+
+let web = withManifest(mapResources(source, path => resources.get(path).url), webAssets);
 web = putBundle(web, styleTags, '<link rel="stylesheet" href="' + cssPath + '">');
 web = putBundle(web, scriptTags, '<script defer src="' + jsPath + '"></script>');
 webFiles.set('index.html', web);
@@ -83,11 +116,12 @@ let offline = source.replace(/<link\b(?=[^>]*\brel="preload")[^>]*>/gi, '');
 offline = mapResources(offline, path => resources.get(path).data);
 offline = putBundle(offline, styleTags, '<style>' + css + '</style>');
 offline = putBundle(offline, scriptTags, '');
-offline = offline.replace('</body>', () => '<script>' + js + '</script>\n</body>');
+offline = withManifest(offline, offlineAssets);
+offline = offline.replace('</body>', () => embeddedAssets.join('\n') + '\n<script>' + js + '</script>\n</body>');
 offline = offline.replace('</html>', () => '<!-- Sample photograph credits\n' + webFiles.get('assets/credits.txt').toString() + '\n-->\n</html>');
 
 // Make the detector's redistribution notices available with the offline copy.
-const notices = webFiles.get(detectorNotice).toString().replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+const notices = [webFiles.get(detectorNotice).toString(), ...modelNotices].join('\n\n').replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 offline = offline.replace('</body>', () => '<template id="detector-notices"><pre>' + notices + '</pre></template>\n</body>');
 
 const dist = join(root, 'dist');

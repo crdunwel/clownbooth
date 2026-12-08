@@ -91,17 +91,18 @@
     ctx.fill();
   }
 
-  function cheeks(ctx, nose, mouth, style, turn, size) {
+  function cheeks(ctx, nose, mouth, style, turn, size, mesh) {
     const rose = [[0, 'rgba(211,39,55,.75)'], [.55, 'rgba(223,54,70,.45)'], [1, 'rgba(218,46,62,0)']];
     const ochre = [[0, 'rgba(209,91,31,.68)'], [.55, 'rgba(225,119,53,.45)'], [1, 'rgba(225,119,53,0)']];
     const golden = [[0, 'rgba(249,129,39,.76)'], [.55, 'rgba(247,145,38,.56)'], [1, 'rgba(255,154,52,0)']];
     for (const side of [-1, 1]) {
-      const x = (side * 0.5 + (nose.x + mouth.x) * 0.25) * 1.04 - 0.075 * turn;
-      const y = nose.y * 0.62 + mouth.y * 0.25;
+      const cheek = mesh?.cheeks[side < 0 ? 0 : 1];
+      const x = cheek?.x ?? (side * 0.5 + (nose.x + mouth.x) * 0.25) * 1.04 - 0.075 * turn;
+      const y = cheek?.y ?? nose.y * 0.62 + mouth.y * 0.25;
       ctx.save();
-      if (turn || size !== 1) {
+      if (cheek || turn || size !== 1) {
         ctx.translate(x, y);
-        ctx.scale(size * sideWidth(side, turn), size);
+        ctx.scale(size * (cheek?.width ?? sideWidth(side, turn)), size);
         ctx.translate(-x, -y);
       }
       if (style === 'harlequin') {
@@ -172,10 +173,12 @@
     }
   }
 
-  function paintEye(ctx, x, side, style, turn, size) {
+  function paintEye(ctx, x, side, style, turn, size, eye) {
     ctx.save();
     ctx.translate(x, 0);
-    ctx.scale(side * sideWidth(side, turn) * size, size);
+    if (eye) ctx.rotate(eye.angle);
+    ctx.scale(side * (eye ? eye.width : sideWidth(side, turn)) * size, size);
+    if (eye) ctx.translate(0, eye.lidOffset);
     if (style === 'classic') {
       pigment(ctx, shapes.eyePeak, '#087e93');
       pigment(ctx, shapes.underEye, '#178ea1');
@@ -204,9 +207,13 @@
     ctx.restore();
   }
 
-  function paintNose(ctx, nose, style, size) {
+  function paintNose(ctx, nose, style, size, surface) {
     ctx.save();
     ctx.translate(nose.x, nose.y);
+    if (surface) {
+      ctx.rotate(surface.angle);
+      ctx.scale(surface.width, surface.height);
+    }
     const noses = {
       pierrot: [0.113, 0.086, '#67616a', '#353039', '#27232c', '#29232a'],
       harlequin: [0.135, 0.104, '#be6282', '#8b204b', '#5e193a', '#3d1634'],
@@ -256,7 +263,119 @@
     ctx.restore();
   }
 
-  function draw(ctx, anchors, style = 'classic', intensity = 1, sizes = {}) {
+  // Ordered connections from the MediaPipe Face Landmarker definition.
+  const eyeContours = [
+    [[33,246,161,160,159,158,157,173,133], [33,7,163,144,145,153,154,155,133]],
+    [[263,466,388,387,386,385,384,398,362], [263,249,390,373,374,380,381,382,362]]
+  ];
+  const lipContours = [
+    [61,185,40,39,37,0,267,269,270,409,291], [61,146,91,181,84,17,314,405,321,375,291],
+    [78,191,80,81,82,13,312,311,310,415,308], [78,95,88,178,87,14,317,402,318,324,308]
+  ];
+  const faceOval = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,
+    377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+
+  function trace(path, points, close = true) {
+    path.moveTo(points[0].x, points[0].y);
+    for (let i = 1; i < points.length; i++) path.lineTo(points[i].x, points[i].y);
+    if (close) path.closePath();
+    return path;
+  }
+  // Join two corner-to-corner arcs into one ring, omitting the repeated ends.
+  function ring(a, b) {
+    return a.concat(b.slice(1, -1).reverse());
+  }
+  function bounded(value, low, high) { return Math.max(low, Math.min(high, value)); }
+
+  function geometry(face, anchors, toFace) {
+    const warped = face && window.ClownMesh?.warp(face, anchors);
+    if (!warped) return null;
+    const points = warped.map(toFace);
+    const coords = indices => indices.map(i => points[i]);
+    const skin = trace(new Path2D(), coords(faceOval));
+    const eyes = eyeContours.map(([top, bottom]) => {
+      const upper = coords(top), lower = coords(bottom);
+      trace(skin, ring(upper, lower));
+      const a = upper[0], b = upper[upper.length - 1];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const width = bounded(Math.hypot(dx, dy) / 0.435, 0.44, 1.46);
+      const angle = Math.atan2(dx < 0 ? -dy : dy, Math.abs(dx));
+      const lidOffset = bounded(upper[4].y + 0.09, -0.11, 0.09);
+      return { upper, lower, width, angle, lidOffset };
+    });
+    const lip = lipContours.map(coords);
+    // Exclude the real mouth opening from every pigment layer (including white base).
+    trace(skin, ring(lip[2], lip[3]));
+    const cheek = (i,j) => ({ x: points[i].x * 0.6 + points[j].x * 0.4, y: points[i].y * 0.6 + points[j].y * 0.4 });
+    const cheeks = [cheek(50,205), cheek(280,425)];
+    // Compare projected and three-dimensional lengths along the face surface.
+    // The local cheek and nose ellipses consequently flatten on a turned face.
+    function projection(a, b) {
+      const dx = points[a].x - points[b].x, dy = points[a].y - points[b].y;
+      const span = Math.hypot(dx, dy);
+      return span / Math.max(0.0001, Math.hypot(span, points[a].z - points[b].z));
+    }
+    cheeks[0].width = bounded(projection(50, 101) / 0.84, 0.56, 1.10);
+    cheeks[1].width = bounded(projection(280, 330) / 0.84, 0.56, 1.10);
+    const left = points[98], right = points[327];
+    const angle = Math.atan2(right.y-left.y, right.x-left.x);
+    const nose = {
+      angle: angle > Math.PI/2 ? angle-Math.PI : angle < -Math.PI/2 ? angle+Math.PI : angle,
+      width: bounded(projection(98,327), 0.62, 1),
+      height: bounded(projection(168,2), 0.75, 1)
+    };
+    if (face.swapped) { eyes.reverse(); cheeks.reverse(); }
+    return { skin, eyes, lip, cheeks, nose };
+  }
+
+  function paintLash(ctx, eye, style, size) {
+    // A thin tapered ribbon follows this eyelid even when it is half-closed.
+    const colors = { classic: '#096e83', pierrot: '#352432', harlequin: '#532943',
+      bubblegum: '#965585', sunburst: '#cb6625', rodeo: '#963927' };
+    const upper = eye.upper;
+    const lift = 0.022 * bounded(size, 0.55, 1.6);
+    const outside = upper.map((p,i) => ({
+      x: p.x, y: p.y - lift * Math.sin(Math.PI * i / (upper.length - 1))
+    }));
+    pigment(ctx, trace(new Path2D(), ring(outside, upper)), colors[style] || colors.classic);
+  }
+
+  function paintMeshMouth(ctx, mouth, style, size, lip) {
+    const [outerTop, outerBottom, innerTop] = lip;
+    const bud = style === 'pierrot' || style === 'harlequin';
+    const colors = { classic: '#d02443', pierrot: '#512f42', harlequin: '#a51f4c',
+      rodeo: '#a93527', bubblegum: '#de4685', sunburst: '#cb4925' };
+    const color = colors[style] || colors.classic;
+    const width = size * (bud ? (style === 'pierrot' ? 0.61 : 0.74) : style === 'rodeo' ? 0.98 : 1.08);
+    const height = size * (bud ? 1.50 : style === 'bubblegum' ? 1.36 : 1.20);
+    const project = p => ({ x: mouth.x + (p.x - mouth.x) * width, y: mouth.y + (p.y - mouth.y) * height });
+    const mouthShape = trace(new Path2D(), ring(outerTop, outerBottom).map(project));
+    if (!bud) {
+      const ends = [outerTop[0], outerTop[outerTop.length - 1]].sort((a,b) => a.x-b.x);
+      const half = Math.hypot(ends[1].x-ends[0].x, ends[1].y-ends[0].y) / 2;
+      for (let i=0; i<2; i++) {
+        const corner = project(ends[i]), side = i ? 1 : -1;
+        const reach = (style === 'rodeo' ? 0.34 : 0.49) * half * size;
+        const rise = reach * bounded(0.48 + (mouth.y-ends[i].y)/Math.max(0.03,half), 0.20, 1.1);
+        mouthShape.moveTo(corner.x-side*0.06*size,corner.y-0.016*size);
+        mouthShape.quadraticCurveTo(corner.x+side*reach*0.4,corner.y,corner.x+side*reach,corner.y-rise);
+        mouthShape.quadraticCurveTo(corner.x+side*reach*0.45,corner.y+0.068*size,corner.x-side*0.06*size,corner.y+0.02*size);
+        mouthShape.closePath();
+      }
+    }
+    pigment(ctx, mouthShape, color);
+    // Retain the natural crease on a closed mouth. On an open mouth it sits at the lip edge.
+    ctx.save();
+    ctx.clip(mouthShape);
+    ctx.strokeStyle = bud ? '#3f2537' : '#8c2c40';
+    ctx.lineWidth = 0.012;
+    ctx.lineCap = 'round';
+    ctx.globalAlpha *= 0.66;
+    ctx.stroke(trace(new Path2D(), innerTop, false));
+    ctx.restore();
+  }
+
+  function draw(ctx, anchors, style = 'classic', intensity = 1, sizes = {}, face = null) {
     if (!anchors || !Number.isFinite(intensity) || intensity <= 0) return;
     const { leftEye, rightEye, nose, mouth } = anchors;
     if (![leftEye, rightEye, nose, mouth].every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return;
@@ -270,23 +389,31 @@
     function toFace(point) {
       const x = point.x - center.x;
       const y = point.y - center.y;
-      return { x: (x * cos + y * sin) / distance, y: (y * cos - x * sin) / distance };
+      return { x: (x * cos + y * sin) / distance, y: (y * cos - x * sin) / distance,
+        z: (point.z || 0) / distance };
     }
     const localNose = toFace(nose);
     const localMouth = toFace(mouth);
     const turn = faceTurn(localNose, localMouth);
+    const mesh = geometry(face, anchors, toFace);
     ctx.save();
     ctx.translate(center.x, center.y);
     ctx.transform(dx, dy, -dy, dx, 0, 0);
     ctx.globalAlpha *= Math.min(intensity, 1);
+    if (mesh) ctx.clip(mesh.skin, 'evenodd');
     const base = style === 'pierrot' ? 'rgba(255,248,231,.36)' : 'rgba(255,247,228,.12)';
     wash(ctx, localNose.x * 0.55, localMouth.y * 0.29, 0.97, Math.max(0.95, localMouth.y + 0.50),
       [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
-    if (style !== 'pierrot') cheeks(ctx, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks));
-    paintEye(ctx, -0.5, -1, style, turn, sizeFactor(sizes?.leftEye));
-    paintEye(ctx, 0.5, 1, style, turn, sizeFactor(sizes?.rightEye));
-    paintMouth(ctx, localMouth, style, turn, sizeFactor(sizes?.mouth));
-    paintNose(ctx, localNose, style, sizeFactor(sizes?.nose));
+    if (style !== 'pierrot') cheeks(ctx, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks), mesh);
+    for (const [i,side] of [-1,1].entries()) {
+      const size = sizeFactor(i ? sizes?.rightEye : sizes?.leftEye);
+      const eye = mesh?.eyes[i];
+      paintEye(ctx, side * 0.5, side, style, turn, size, eye);
+      if (eye) paintLash(ctx, eye, style, size);
+    }
+    if (mesh) paintMeshMouth(ctx, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
+    else paintMouth(ctx, localMouth, style, turn, sizeFactor(sizes?.mouth));
+    paintNose(ctx, localNose, style, sizeFactor(sizes?.nose), mesh?.nose);
     ctx.restore();
   }
 

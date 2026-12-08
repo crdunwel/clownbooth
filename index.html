@@ -43,7 +43,7 @@
         "@type": "WebApplication", "@id": "https://clownbooth.com/#editor",
         "name": "Clown Booth", "url": "https://clownbooth.com/",
         "isPartOf": {"@id": "https://clownbooth.com/#website"},
-        "description": "A free photo editor with six clown makeup styles, adjustable placement, and framed PNG downloads. Photos are processed on your device.",
+        "description": "An on-device clown photo booth with six makeup looks, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
         "applicationCategory": "MultimediaApplication", "operatingSystem": "Any",
         "browserRequirements": "Requires JavaScript and HTML canvas to edit photos.",
         "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -54,10 +54,17 @@
   </script>
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="share.css">
+  <link rel="stylesheet" href="camera.css">
+  <link rel="stylesheet" href="effects.css">
+  <script id="asset-map" type="application/json">{}</script>
+  <script defer src="assets.js"></script>
+  <script defer src="mesh.js"></script>
   <script defer src="paint.js"></script>
   <script defer src="photo.js"></script>
   <script defer src="drag-points.js"></script>
   <script defer src="fit-zoom.js"></script>
+  <script defer src="camera.js"></script>
+  <script defer src="print-effects.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="share.js"></script>
 </head>
@@ -84,9 +91,10 @@
   <main class="wrap">
     <section class="intro" aria-labelledby="title">
       <div><h1 id="title">Play the <em>fool.</em></h1>
-      <p>Turn a perfectly respectable portrait into a clown with six free makeup filters.</p></div>
+      <p>Turn a perfectly respectable portrait into a clown. The whole group is welcome.</p></div>
       <div class="upload-group">
         <button type="button" class="button primary" id="upload-photo" aria-describedby="notice" data-editor-control disabled><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
+        <button type="button" class="button secondary" id="live-camera" data-editor-control disabled aria-haspopup="dialog"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6.5h4l1.5-2h7l1.5 2h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></svg>Live booth</button>
         <span class="notice" id="notice" role="status" aria-atomic="true"></span>
         <span id="file-types">JPG, PNG or WebP</span>
         <a id="choose-next" href="#look-cards" hidden>Photo ready · Choose a look</a>
@@ -106,6 +114,7 @@
           <canvas hidden id="print" class="print" width="600" height="700" role="img" aria-label="Framed clown portrait">
             <span id="caption">The Classic</span> · <span id="print-credit">Made @ clownbooth.com</span>
           </canvas>
+          <div id="face-targets" role="group" aria-label="Choose a face to edit" hidden></div>
           <canvas id="photo" width="600" height="600" hidden aria-hidden="true"></canvas>
           <div class="drop-banner" hidden>Drop your portrait</div>
         </div>
@@ -114,6 +123,7 @@
       <section class="kit panel" aria-labelledby="kit-title">
         <div class="kit-title"><h2 id="kit-title">Makeup kit</h2><svg class="ico"><use href="#kit"/></svg></div>
         <fieldset class="look-section" data-editor-control disabled><legend id="look-legend">Choose a look</legend>
+          <p id="group-hint" role="status" hidden></p>
           <p id="look-intro">Pick a look to check the fit.</p>
           <div class="looks" id="look-cards" role="group" aria-labelledby="look-legend" aria-describedby="look-intro">
             <button type="button" class="look" data-look="classic" aria-pressed="true"><span class="look-card"><span class="swatch classic"><img src="assets/looks/classic.svg" width="220" height="160" alt=""></span><span class="look-name">Classic</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
@@ -132,13 +142,76 @@
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
-          <button id="save" data-editor-control disabled type="button" class="button download"><svg class="ico" aria-hidden="true"><use href="#download"/></svg>Download image</button>
+          <button id="save" aria-haspopup="dialog" aria-controls="download-options" data-editor-control disabled type="button" class="button download"><svg class="ico" aria-hidden="true"><use href="#download"/></svg>Download image</button>
         </div>
       </section>
     </div>
     <p class="notice" id="save-notice" role="status" aria-live="polite"></p>
     <footer><span><svg class="ico" aria-hidden="true"><use href="#lock"/></svg>Your photo stays on your device.</span></footer>
   </main>
+  <dialog id="download-options" aria-labelledby="download-title">
+    <div class="download-inner">
+      <div class="download-heading"><h2 id="download-title">Take it home</h2><button type="button" id="download-close" aria-label="Close downloads">×</button></div>
+      <button type="button" class="export-option" data-export="print">Framed portrait <span>PNG</span></button>
+      <button type="button" class="export-option" data-export="sticker">Clown sticker <span>Transparent PNG</span></button>
+      <button type="button" class="export-option" data-export="animate">Moving Polaroid <span>Animate</span></button>
+    </div>
+  </dialog>
+<dialog id="camera-dialog" aria-labelledby="camera-title">
+  <div class="camera-inner">
+    <div class="camera-heading">
+      <h2 id="camera-title" tabindex="-1">Photo strip</h2>
+      <button id="camera-close" type="button" aria-label="Close camera">×</button>
+    </div>
+    <p id="camera-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <div id="camera-live-panel">
+      <div id="camera-stage">
+        <video id="camera-video" muted playsinline autoplay aria-hidden="true"></video>
+        <canvas id="camera-paint" width="1" height="1" role="img" aria-label="Mirrored live camera with clown makeup"></canvas>
+        <div id="camera-count" aria-hidden="true" hidden><span id="camera-shot-number"></span><strong id="camera-seconds"></strong></div>
+      </div>
+      <div class="camera-tools">
+        <label for="camera-look">Makeup look
+          <select id="camera-look">
+            <option value="classic">The Classic</option>
+            <option value="pierrot">Pierrot</option>
+            <option value="rodeo">Rodeo</option>
+            <option value="harlequin">Harlequin</option>
+            <option value="bubblegum">Bubblegum</option>
+            <option value="sunburst">Sunburst</option>
+          </select>
+        </label>
+        <button id="camera-shutter" type="button" class="button primary" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 7.5h4l2-3h7l2 3h4v12h-19z"/><circle cx="12" cy="13" r="3.5"/></svg>Start strip
+        </button>
+        <button id="camera-retry" type="button" class="button secondary" hidden>Retry camera</button>
+      </div>
+    </div>
+    <div id="camera-result" hidden>
+      <canvas id="camera-strip" width="1" height="1" role="img" aria-label="Finished three-photo Clown Booth strip"></canvas>
+      <div class="camera-actions">
+        <button id="camera-retake" type="button" class="button secondary">Retake</button>
+        <a id="camera-download" class="button download" download="clown-booth-photo-strip.png">Download strip</a>
+      </div>
+    </div>
+  </div>
+</dialog>
+<dialog id="print-effect-dialog" class="print-effect-dialog" aria-labelledby="effect-title">
+  <header class="effect-heading">
+    <h2 id="effect-title">Portrait sticker</h2>
+    <button type="button" id="effect-close" aria-label="Close preview">×</button>
+  </header>
+  <div id="effect-stage">
+    <canvas id="effect-preview" width="1" height="1" role="img" aria-label="Print preview" hidden></canvas>
+    <p id="effect-loading" hidden>Preparing your portrait…</p>
+  </div>
+  <p id="effect-status" class="effect-status" role="status" aria-live="polite"></p>
+  <footer class="effect-actions">
+    <button type="button" id="effect-motion" class="button secondary small" aria-pressed="false" hidden>Play motion</button>
+    <button type="button" id="effect-retry" class="button secondary small" hidden>Try again</button>
+    <button type="button" id="effect-download" class="button primary" disabled>Save sticker PNG</button>
+  </footer>
+</dialog>
   <dialog id="share-dialog" aria-labelledby="share-heading" aria-describedby="share-hint">
     <div class="share-inner">
       <div class="share-heading-row">
@@ -165,7 +238,7 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo and pick a look. The booth fits the paint to your face on your device. In group shots, it favors the largest face it finds.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. Open <strong>Tools</strong> to place the points by hand or tap the photo to rotate the paint.</p><p>Choose <strong>Done</strong> to keep your fit across looks.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo and pick a look. The booth fits the paint to your face on your device. In a group shot, tap a face to change its look.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. Open <strong>Tools</strong> to place the points by hand or tap the photo to rotate the paint.</p><p>Choose <strong>Done</strong> to keep the fit. Download a print, sticker, or moving Polaroid, or open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span>
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>
