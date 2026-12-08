@@ -34,7 +34,7 @@
     if (!last) {
       cueTimer = setTimeout(() => {
         if (guide.open) next.classList.add('show-cue');
-      }, 5000);
+      }, 3000);
     }
   }
 

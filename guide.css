@@ -47,11 +47,11 @@
 .tour-formats { display: grid; gap: 6px; }
 .tour-formats span { display: block; padding: 3px 7px; border: 1px solid #8c6e62; border-radius: 3px; background: #fbf1db; color: #534239; font: 700 .68rem/1.4 var(--sans); letter-spacing: .06em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) {
-  #guide-next.show-cue { animation: tour-next-pulse 900ms ease-in-out; }
+  #guide-next.show-cue { --cue-period: 3s; animation: tour-next-pulse var(--cue-period) ease-in-out infinite; }
   #guide-next.show-cue::after {
     content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(110deg, transparent 28%, #fff7db45 50%, transparent 72%);
-    transform: translateX(110%); animation: tour-next-shine 900ms ease-in-out;
+    background: linear-gradient(110deg, transparent 25%, #fff7db60 50%, transparent 75%);
+    transform: translateX(110%); animation: tour-next-shine var(--cue-period) ease-in-out infinite;
   }
   #guide[open] .tour-file { animation: tour-drop-in 2.1s both; }
   #guide[open] .tour-received { animation: tour-check 2.3s both; }
@@ -60,8 +60,9 @@
   #guide[open] .tour-moving-nose { animation: tour-place 2.8s both; }
   #guide[open] .tour-delivery img { animation: tour-develop 2.2s both; }
 }
-@keyframes tour-next-pulse { 0%, 100% { scale: 1; } 45% { scale: 1.035; } }
-@keyframes tour-next-shine { from { transform: translateX(-110%); } to { transform: translateX(110%); } }
+/* The cue moves for 0.9s and the button rests for the rest of each cycle. */
+@keyframes tour-next-pulse { 0%, 30%, 100% { scale: 1; } 14% { scale: 1.065; } }
+@keyframes tour-next-shine { 0% { transform: translateX(-110%); } 30%, 100% { transform: translateX(110%); } }
 @keyframes tour-drop-in { 0%, 12% { transform: translate(-55%,-18%) rotate(-15deg) scale(.76); } 78% { transform: translate(1%,1%) rotate(-3deg); } }
 @keyframes tour-check { 0%, 64% { transform: scale(0); } 88% { transform: scale(1.15); } }
 @keyframes tour-tap { 0%, 10% { transform: translate(22px,-46px); } 45% { transform: none; } 57% { transform: scale(.78); transform-origin: top left; } }
