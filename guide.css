@@ -53,22 +53,49 @@
     background: linear-gradient(110deg, transparent 25%, #fff7db60 50%, transparent 75%);
     transform: translateX(110%); animation: tour-next-shine var(--cue-period) ease-in-out infinite;
   }
-  #guide[open] .tour-file { animation: tour-drop-in 2.1s both; }
-  #guide[open] .tour-received { animation: tour-check 2.3s both; }
-  #guide[open] .tour-pick-cursor { animation: tour-tap 2.4s both; }
-  #guide[open] .tour-reveal, #guide[open] .tour-picked > span { animation: tour-reveal 2.5s both; }
-  #guide[open] .tour-moving-nose { animation: tour-place 2.8s both; }
-  #guide[open] .tour-delivery img { animation: tour-develop 2.2s both; }
+  #guide[open] .tour-scene { --demo-loop: 4.5s ease-in-out infinite; }
+  #guide[open] .tour-file { animation: tour-drop-in var(--demo-loop); }
+  #guide[open] .tour-received { animation: tour-check var(--demo-loop); }
+  #guide[open] .tour-pick-cursor { animation: tour-tap var(--demo-loop); transform-origin: top left; }
+  #guide[open] .tour-reveal, #guide[open] .tour-picked > span { animation: tour-reveal var(--demo-loop); }
+  #guide[open] .tour-moving-nose { animation: tour-place var(--demo-loop); }
+  #guide[open] .tour-delivery img { animation: tour-develop var(--demo-loop); }
 }
 /* The cue moves for 0.9s and the button rests for the rest of each cycle. */
 @keyframes tour-next-pulse { 0%, 30%, 100% { scale: 1; } 14% { scale: 1.065; } }
 @keyframes tour-next-shine { 0% { transform: translateX(-110%); } 30%, 100% { transform: translateX(110%); } }
-@keyframes tour-drop-in { 0%, 12% { transform: translate(-55%,-18%) rotate(-15deg) scale(.76); } 78% { transform: translate(1%,1%) rotate(-3deg); } }
-@keyframes tour-check { 0%, 64% { transform: scale(0); } 88% { transform: scale(1.15); } }
-@keyframes tour-tap { 0%, 10% { transform: translate(22px,-46px); } 45% { transform: none; } 57% { transform: scale(.78); transform-origin: top left; } }
-@keyframes tour-reveal { 0%, 48% { opacity: 0; } 80%, 100% { opacity: 1; } }
-@keyframes tour-place { 0%, 26% { transform: translate(calc(-50% + 13px),calc(-50% - 9px)); } 78%, 100% { transform: translate(-50%,-50%); } }
-@keyframes tour-develop { 0%, 12% { transform: translateY(-85%); } 80%, 100% { transform: none; } }
+/* Each demo holds its finished pose before resetting for the next pass. */
+@keyframes tour-drop-in {
+  0%, 6% { transform: translate(-55%,-18%) rotate(-15deg) scale(.76); }
+  37% { transform: translate(1%,1%) rotate(-3deg); }
+  47%, 100% { transform: rotate(-5deg); }
+  0%, 100% { opacity: 0; }
+  6%, 90% { opacity: 1; }
+}
+@keyframes tour-check {
+  0%, 34%, 100% { transform: scale(0); }
+  45% { transform: scale(1.15); }
+  51%, 90% { transform: scale(1); }
+}
+@keyframes tour-tap {
+  0%, 6%, 100% { transform: translate(22px,-46px); }
+  24%, 40%, 89% { transform: none; }
+  31% { transform: scale(.78); }
+}
+@keyframes tour-reveal {
+  0%, 28%, 100% { opacity: 0; }
+  44%, 89% { opacity: 1; }
+}
+@keyframes tour-place {
+  0%, 12%, 100% { transform: translate(calc(-50% + 13px),calc(-50% - 9px)); }
+  48%, 89% { transform: translate(-50%,-50%); }
+}
+@keyframes tour-develop {
+  0%, 6% { transform: translateY(-85%); }
+  43%, 100% { transform: none; }
+  0%, 100% { opacity: 0; }
+  6%, 90% { opacity: 1; }
+}
 @media (max-height: 500px) and (min-width: 450px) {
   .tour-scene { --photo: 90px; height: 116px; }
   .tour-swatches { width: 43px; gap: 3px; }
