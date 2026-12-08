@@ -4,8 +4,15 @@
   const next = document.getElementById('guide-next');
   const opener = document.getElementById('help-open');
   let step = 0;
+  let cueTimer;
+
+  function clearCue() {
+    clearTimeout(cueTimer);
+    next.classList.remove('show-cue');
+  }
 
   function select(index) {
+    clearCue();
     step = index;
     tabs.forEach((tab, i) => {
       const selected = i === index;
@@ -24,6 +31,11 @@
     });
     const last = step === tabs.length - 1;
     next.textContent = last ? 'Got it' : 'Next →';
+    if (!last) {
+      cueTimer = setTimeout(() => {
+        if (guide.open) next.classList.add('show-cue');
+      }, 5000);
+    }
   }
 
   for (const [i, tab] of tabs.entries()) {
@@ -46,6 +58,8 @@
     tabs[step].focus();
   });
   guide.addEventListener('close', () => {
+    if (guide.open) return;
+    clearCue();
     if (!document.querySelector('dialog[open]')) opener.focus({preventScroll:true});
   });
   opener.addEventListener('click', () => {

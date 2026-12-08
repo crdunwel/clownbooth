@@ -10,7 +10,7 @@
 .tour h3 { margin: 14px 0 2px; font: 700 1.52rem/1.1 var(--serif); letter-spacing: -.035em; }
 .tour p { min-height: 2.8em; margin: 5px 0 8px; color: var(--muted); font-size: .91rem; line-height: 1.4; }
 .tour-footer { justify-content: flex-end; }
-#guide-next { min-width: 100px; }
+#guide-next { position: relative; overflow: hidden; min-width: 100px; }
 .tour-scene { --photo: clamp(112px, 35vw, 152px); --ink: #394b43; position: relative; isolation: isolate; display: flex; justify-content: center; align-items: center; gap: clamp(12px, 4vw, 24px); height: clamp(170px, 47vw, 225px); overflow: hidden; border-radius: 7px; background-color: #c5d7c9; background-image: radial-gradient(#29463e24 .7px, transparent .85px), repeating-conic-gradient(from -.06turn at 50% 52%, transparent 0 .0625turn, #fff9e925 .0625turn .125turn); background-size: 4px 4px, auto; }
 .tour-drop { position: relative; display: grid; place-items: center; width: var(--photo); height: var(--photo); border: 2px dashed #476657; border-radius: 6px; color: #476657; transform: rotate(3deg); }
 .tour-drop > .ico { width: 24%; height: 24%; }
@@ -47,6 +47,12 @@
 .tour-formats { display: grid; gap: 6px; }
 .tour-formats span { display: block; padding: 3px 7px; border: 1px solid #8c6e62; border-radius: 3px; background: #fbf1db; color: #534239; font: 700 .68rem/1.4 var(--sans); letter-spacing: .06em; text-align: center; }
 @media (prefers-reduced-motion: no-preference) {
+  #guide-next.show-cue { animation: tour-next-pulse 900ms ease-in-out; }
+  #guide-next.show-cue::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(110deg, transparent 28%, #fff7db45 50%, transparent 72%);
+    transform: translateX(110%); animation: tour-next-shine 900ms ease-in-out;
+  }
   #guide[open] .tour-file { animation: tour-drop-in 2.1s both; }
   #guide[open] .tour-received { animation: tour-check 2.3s both; }
   #guide[open] .tour-pick-cursor { animation: tour-tap 2.4s both; }
@@ -54,6 +60,8 @@
   #guide[open] .tour-moving-nose { animation: tour-place 2.8s both; }
   #guide[open] .tour-delivery img { animation: tour-develop 2.2s both; }
 }
+@keyframes tour-next-pulse { 0%, 100% { scale: 1; } 45% { scale: 1.035; } }
+@keyframes tour-next-shine { from { transform: translateX(-110%); } to { transform: translateX(110%); } }
 @keyframes tour-drop-in { 0%, 12% { transform: translate(-55%,-18%) rotate(-15deg) scale(.76); } 78% { transform: translate(1%,1%) rotate(-3deg); } }
 @keyframes tour-check { 0%, 64% { transform: scale(0); } 88% { transform: scale(1.15); } }
 @keyframes tour-tap { 0%, 10% { transform: translate(22px,-46px); } 45% { transform: none; } 57% { transform: scale(.78); transform-origin: top left; } }
