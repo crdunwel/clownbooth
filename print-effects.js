@@ -302,22 +302,29 @@
 
     self.onmessage = ({data}) => {
       try {
-        const {pixels, width, height, last} = data;
-        const first = !palette;
-        if (first) palette = codec.quantize(pixels, 255, {format: 'rgb565'});
-        const indices = indexFrame(pixels);
-        const transparentIndex = palette.length;
-        const frame = indices.slice();
-        if (previous) {
-          for (let p = 0; p < frame.length; p++) {
-            if (frame[p] === previous[p]) frame[p] = transparentIndex;
+        const {pixels, width, height, delay, repeat, last} = data;
+        if (data.localPalette) {
+          // An uploaded clip can cut to colors absent from the first frame.
+          const colors = codec.quantize(pixels, 256, {format:'rgb444'});
+          const indices = codec.applyPalette(pixels, colors);
+          encoder.writeFrame(indices, width, height, {palette:colors, delay, repeat, dispose:1});
+        } else {
+          const first = !palette;
+          if (first) palette = codec.quantize(pixels, 255, {format:'rgb565'});
+          const indices = indexFrame(pixels);
+          const transparentIndex = palette.length;
+          const frame = indices.slice();
+          if (previous) {
+            for (let p = 0; p < frame.length; p++) {
+              if (frame[p] === previous[p]) frame[p] = transparentIndex;
+            }
           }
+          previous = indices;
+          encoder.writeFrame(frame, width, height, {
+            palette:first ? palette.concat([[0,0,0]]) : undefined,
+            delay, repeat, dispose:1, transparent:!first, transparentIndex
+          });
         }
-        previous = indices;
-        encoder.writeFrame(frame, width, height, {
-          palette: first ? palette.concat([[0, 0, 0]]) : undefined,
-          delay: 100, repeat: 0, dispose: 1, transparent: !first, transparentIndex
-        });
         if (last) {
           encoder.finish();
           const bytes = encoder.bytesView();
@@ -331,7 +338,13 @@
     };
   }
 
-  async function animatedGif(view, signal, onFrame) {
+  function animatedGif(view, signal, onFrame) {
+    const frameCount = 24;
+    return encodeFrames({frameCount, repeat:0, signal, onFrame,
+      next:index => ({canvas:view.render(...orbit(index * 2 * Math.PI / frameCount)), delay:100})});
+  }
+
+  async function encodeFrames({frameCount, repeat, next, signal, onFrame, localPalette = false}) {
     const response = await fetch(asset('gifenc.js'), {signal});
     if (!response.ok) throw Error('Could not open GIF encoder');
     const codec = await response.blob();
@@ -340,7 +353,6 @@
     const program = URL.createObjectURL(new Blob([
       'self.exports = {};\n', codec, '\n;(', runGifWorker.toString(), ')();'
     ], {type: 'text/javascript'}));
-    const frameCount = 24;
     let worker;
     try {
       worker = new Worker(program);
@@ -348,11 +360,15 @@
         const abort = () => reject(new DOMException('Closed', 'AbortError'));
         signal.addEventListener('abort', abort, {once: true});
         let completed = 0;
-        function sendFrame() {
-          const canvas = view.render(...orbit(completed * 2 * Math.PI / frameCount));
-          const {width, height} = canvas;
-          const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
-          worker.postMessage({pixels, width, height, last: completed + 1 === frameCount}, [pixels.buffer]);
+        async function sendFrame() {
+          try {
+            const {canvas, delay} = await next(completed);
+            signal.throwIfAborted();
+            const {width, height} = canvas;
+            const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+            worker.postMessage({pixels, width, height, delay, repeat, localPalette,
+              last:completed + 1 === frameCount}, [pixels.buffer]);
+          } catch (error) { fail(error); }
         }
         function fail(error) {
           signal.removeEventListener('abort', abort);
@@ -362,15 +378,16 @@
         worker.onmessage = ({data}) => {
           if (signal.aborted) return;
           if (data.error) { fail(Error(data.error)); return; }
-          onFrame(++completed, frameCount);
+          completed++;
+          onFrame?.(completed, frameCount);
           if (data.bytes) {
             signal.removeEventListener('abort', abort);
             resolve(new Blob([data.bytes], {type: 'image/gif'}));
           } else {
-            try { sendFrame(); } catch (error) { fail(error); }
+            sendFrame();
           }
         };
-        try { sendFrame(); } catch (error) { fail(error); }
+        sendFrame();
       });
     } finally {
       worker?.terminate();
@@ -535,5 +552,5 @@
       }
     }
   });
-  window.ClownPrintEffects={open};
+  window.ClownPrintEffects={open, encodeFrames};
 })();

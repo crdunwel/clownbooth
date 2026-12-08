@@ -40,6 +40,11 @@
   let after = true;
   let loadId = 0;
   let paintFrame = 0;
+  const gifPreview = el('gif-preview');
+  const gifPlay = el('gif-play');
+  let gifTools;
+  let gifJob = null;
+  let gifPaused = false;
   let selectedPoints = [];
   let cursor = null;
   let showCursor = false;
@@ -139,6 +144,107 @@
     ctx.fillText(el('print-credit').textContent, center, photoBottom + paperWidth * 0.132);
   }
 
+  function loadGifTools() {
+    if (!gifTools) {
+      const load = (file, globalName) => new Promise((resolve, reject) => {
+        if (window[globalName]) return resolve();
+        const script = document.createElement('script');
+        script.src = window.ClownAssets.url('assets/effects/' + file);
+        script.onload = () => { script.remove(); resolve(); };
+        script.onerror = () => { script.remove(); reject(new Error('Couldn’t open the GIF editor. Try again.')); };
+        document.head.append(script);
+      });
+      gifTools = Promise.all([load('gif-source.js', 'ClownGifSource'), load('gif-render.js', 'ClownGifRender')])
+        .catch(error => { gifTools = null; throw error; });
+    }
+    return gifTools;
+  }
+
+  function clearGifJob() {
+    if (gifJob) {
+      clearTimeout(gifJob.timer);
+      gifJob.controller.abort();
+      gifPreview.removeAttribute('src');
+      if (gifJob.url) URL.revokeObjectURL(gifJob.url);
+      gifJob = null;
+    }
+    gifPreview.hidden = gifPlay.hidden = true;
+    print.removeAttribute('aria-hidden');
+  }
+
+  function updateGifControls() {
+    const isGif = Boolean(current?.gif);
+    const ready = Boolean(gifJob?.blob);
+    const busy = el('preview').getAttribute('aria-busy') === 'true';
+    const canPlay = ready && current.gif.frameCount > 1;
+    const playing = canPlay && !gifPaused && !fitDialog.open;
+    gifPlay.hidden = !canPlay;
+    gifPlay.disabled = busy;
+    gifPlay.textContent = playing ? 'Pause GIF' : 'Play GIF';
+    gifPreview.hidden = !playing;
+    if (playing) {
+      if (!gifPreview.hasAttribute('src')) gifPreview.src = gifJob.url;
+      print.setAttribute('aria-hidden', 'true');
+    } else {
+      gifPreview.removeAttribute('src');
+      print.removeAttribute('aria-hidden');
+    }
+    const save = el('save');
+    save.disabled = busy || (isGif && !ready && !gifJob?.failed);
+    el('save-label').textContent = isGif && gifJob?.failed ? 'Retry GIF' :
+      isGif && !ready ? (gifJob?.percent ? 'Preparing GIF · ' + gifJob.percent + '%' : 'Preparing GIF…') :
+      (window.ClownSave.mobile ? 'Save ' : 'Download ') + (isGif ? 'GIF' : 'image');
+    if (!isGif || window.ClownSave.mobile) {
+      save.setAttribute('aria-haspopup', 'dialog');
+      save.setAttribute('aria-controls', isGif ? 'save-media-dialog' : 'download-options');
+    } else {
+      save.removeAttribute('aria-haspopup');
+      save.removeAttribute('aria-controls');
+    }
+    if (isGif && current.faces.length > 1) updateGroupHint(playing);
+  }
+
+  gifPlay.addEventListener('click', () => {
+    gifPaused = !gifPaused;
+    if (!gifPaused && gifJob?.blob) {
+      // A fresh URL restarts even a GIF that has already finished its finite loops.
+      URL.revokeObjectURL(gifJob.url);
+      gifJob.url = URL.createObjectURL(gifJob.blob);
+    }
+    updateGifControls();
+  });
+
+  function prepareGif() {
+    if (!current.gif || gifJob || fitDialog.open) return;
+    const job = { controller: new AbortController() };
+    gifJob = job;
+    // Sliders update the poster immediately. Encode when the user settles on a look.
+    job.timer = setTimeout(async () => {
+      try {
+        const blob = await window.ClownGifRender.encode(current.gif, {
+          frame: snapshot(print), photoRect: { ...printImageRect }, faces: after ? current.faces : [],
+          signal: job.controller.signal,
+          onFrame(done, total) {
+            const percent = Math.floor(100 * done / total);
+            if (gifJob === job && job.percent !== percent) {
+              job.percent = percent;
+              updateGifControls();
+            }
+          },
+        });
+        if (gifJob !== job) return;
+        job.blob = blob;
+        job.url = URL.createObjectURL(blob);
+        gifPreview.alt = print.getAttribute('aria-label');
+      } catch (error) {
+        if (gifJob !== job) return;
+        job.failed = true;
+        el('save-notice').textContent = error.message || 'Couldn’t prepare that GIF. Please try again.';
+      }
+      updateGifControls();
+    }, 200);
+  }
+
   function draw() {
     if (!current) return;
     renderPortrait(photo, after ? turnAnchors(activeFace.anchors, activeFace.rotation) : null);
@@ -149,6 +255,7 @@
     updateFaceTargets();
     el('caption').textContent = label;
     print.setAttribute('aria-label', label + ', ' + current.name + '. ' + el('print-credit').textContent);
+    prepareGif();
   }
 
   async function queueDraw() {
@@ -158,13 +265,18 @@
   }
 
   function compare(withPaint) {
+    if (current?.gif) {
+      clearGifJob();
+      updateGifControls();
+      el('save-notice').textContent = '';
+    }
     after = withPaint;
     el('before').setAttribute('aria-pressed', String(!after));
     el('after').setAttribute('aria-pressed', String(after));
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = []) {
+  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], gif = null) {
     const looks = Object.keys(styles);
     const firstLook = looks.indexOf(look);
     const fallback = { anchors };
@@ -175,8 +287,11 @@
       look: looks[(firstLook + i) % looks.length], intensity: el('amount').valueAsNumber,
       manuallyPlaced: false
     }));
-    current = { source, name, isSample, detected, pickedLook: false, faces };
+    clearGifJob();
+    current = { source, name, isSample, detected, pickedLook: false, faces, gif };
     activeFace = faces[0];
+    gifPaused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    updateGifControls();
     photo.width = source.naturalWidth || source.width;
     photo.height = source.naturalHeight || source.height;
     targets.replaceChildren();
@@ -205,6 +320,11 @@
   }
 
   function updateFaceTargets() {
+    if (current?.gif) {
+      // Small and long clips can export at a lower resolution than their poster.
+      gifPreview.style.width = print.clientWidth + 'px';
+      gifPreview.style.height = print.clientHeight + 'px';
+    }
     if (targets.hidden || !printImageRect) return;
     targets.style.width = print.clientWidth + 'px';
     targets.style.height = print.clientHeight + 'px';
@@ -241,19 +361,20 @@
     }
   }
 
-  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = []) {
+  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = [], gif = null) {
     if (fitDialog.open) {
       placementTrigger = null;
       fitDialog.close();
     }
-    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces);
+    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces, gif);
     displayLook();
-    el('look-intro').textContent = isSample ? 'Pick a look to check the fit.' :
+    el('look-intro').textContent = gif ? 'Pick a look to fit the first frame.' : isSample ? 'Pick a look to check the fit.' :
       (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
     el('place').classList.remove('fit-suggested');
     el('filename').textContent = name;
     el('filename').title = name;
     el('restore').hidden = isSample;
+    el('choose-next').textContent = (gif ? 'GIF' : 'Photo') + ' ready · Choose a look';
     el('drop-hint').hidden = !isSample;
     el('placement-tip').textContent = isSample ? 'Move or resize the paint.' :
       (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
@@ -267,6 +388,7 @@
     el('preview').setAttribute('aria-busy', String(busy));
     el('notice').toggleAttribute('data-loading', busy);
     for (const control of document.querySelectorAll('.workspace [data-editor-control]')) control.disabled = busy;
+    updateGifControls();
   }
 
   async function useSample() {
@@ -290,7 +412,16 @@
     setLoading(true);
     el('notice').textContent = 'Opening your photo…';
     try {
-      const source = await window.ClownPhoto.load(file);
+      const signature = await file.slice(0, 6).text();
+      const isGif = signature === 'GIF89a' || signature === 'GIF87a' ||
+        file.type === 'image/gif' || (!file.type && /\.gif$/i.test(file.name));
+      let gif = null;
+      if (isGif) {
+        await loadGifTools();
+        if (id !== loadId) return;
+        gif = await window.ClownGifSource.readGifSource(file);
+      }
+      const source = gif ? gif.poster : await window.ClownPhoto.load(file);
       if (id !== loadId) return;
       el('notice').textContent = 'Finding eyes, nose, and mouth…';
       // Give the progress message a frame before cached detection starts CPU work.
@@ -298,9 +429,9 @@
       if (id !== loadId) return;
       const { anchors, detected, sizes, faces } = await window.ClownPhoto.fit(source);
       if (id !== loadId) return;
-      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true, sizes, faces);
+      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true, sizes, faces, gif);
     } catch (error) {
-      if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that photo. Try a JPG, PNG, or WebP.';
+      if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that file. Try a JPG, PNG, WebP, or GIF.';
     } finally {
       if (id === loadId) setLoading(false);
     }
@@ -339,9 +470,13 @@
 
   el('before').addEventListener('click', () => compare(false));
   el('after').addEventListener('click', () => compare(true));
+  function updateGroupHint(playing) {
+    const hint = 'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' +
+      current.faces.length + (playing ? ' · Pause the GIF to switch faces.' : ' · Tap a face to switch.');
+    if (el('group-hint').textContent !== hint) el('group-hint').textContent = hint;
+  }
   function displayLook() {
-    if (current.faces.length > 1) el('group-hint').textContent =
-      'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' + current.faces.length + ' · Tap a face to switch.';
+    if (current.faces.length > 1) updateGroupHint(!gifPreview.hidden);
     for (const card of styleCards) card.setAttribute('aria-pressed', String(card.dataset.look === look));
     el('look-intro').hidden = current.pickedLook;
     el('choose-next').hidden = current.pickedLook || current.isSample;
@@ -578,6 +713,10 @@
     draftBaseSizes = activeFace.baseSizes;
     draftAdjustments = { ...activeFace.adjustments };
     fitDialog.showModal();
+    if (current.gif) {
+      if (!gifJob?.blob) clearGifJob();
+      updateGifControls();
+    }
     if (current.isSample || activeFace.manuallyPlaced || current.detected) {
       startRefining(activeFace.anchors, activeFace.rotation);
       fitView.frameFace(turnAnchors(activeFace.anchors, activeFace.rotation), photo.width, photo.height);
@@ -656,13 +795,26 @@
     handles.hide();
     fitView.reset();
     fitPhoto.width = fitPhoto.height = 1;
+    if (current?.gif) {
+      updateGifControls();
+      queueDraw();
+    }
   });
   el('help-open').addEventListener('click', () => guide.showModal());
   el('help-close').addEventListener('click', () => guide.close());
 
   const downloads = el('download-options');
   if (window.ClownSave.mobile) el('save-label').textContent = 'Save image';
-  el('save').addEventListener('click', () => downloads.showModal());
+  el('save').addEventListener('click', () => {
+    if (!current?.gif) return downloads.showModal();
+    if (gifJob?.failed) return compare(after);
+    if (!gifJob?.blob) return;
+    try {
+      window.ClownSave.deliver(gifJob.blob, exportName() + '.gif', el('save'));
+    } catch {
+      el('save-notice').textContent = 'Couldn’t save that GIF. Please try again.';
+    }
+  });
   el('download-close').addEventListener('click', () => downloads.close());
 
   function snapshot(source) {
@@ -673,14 +825,18 @@
     return copy;
   }
 
+  function exportName() {
+    const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
+    return base + '-' + (!after ? 'original' : current.faces.length > 1 ? 'group' : look);
+  }
+
   downloads.addEventListener('click', async event => {
     const kind = event.target.closest('button')?.dataset.export;
     if (!kind) return;
     downloads.close();
     const id = loadId;
     if (!await portraitReady() || id !== loadId) return;
-    const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
-    const name = base + '-' + (!after ? 'original' : current.faces.length > 1 ? 'group' : look);
+    const name = exportName();
     draw();
     try {
       if (kind === 'print') {

@@ -78,7 +78,11 @@ async function addModelDirectory(dir) {
   for (const entry of (await readdir(join(root, dir), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const path = dir + '/' + entry.name;
     if (entry.isDirectory()) { await addModelDirectory(path); continue; }
-    const bytes = await read(path);
+    let bytes = await read(path);
+    if (dir === 'assets/effects' && ['gif-source.js', 'gif-render.js'].includes(entry.name)) {
+      const result = await transform(bytes, { loader: 'js', target: ['es2022', 'safari16.4'], minify: true });
+      bytes = Buffer.from(result.code);
+    }
     if (/\.(txt|md)$/i.test(path) || /\/LICENSE[^/]*$/.test(path)) {
       webFiles.set(path, bytes);
       modelNotices.push(bytes.toString());

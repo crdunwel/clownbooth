@@ -12,7 +12,7 @@
     const formats = /^(image\/(jpeg|pjpeg|png|x-png|webp|gif|avif|bmp|x-ms-bmp|heic|heif))$/i;
     const extensions = /\.(jpe?g|jfif|png|webp|gif|avif|bmp|heic|heif)$/i;
     if (!(formats.test(file.type) || (!file.type && extensions.test(file.name || '')))) {
-      throw new Error('Choose a JPG, PNG, or WebP photo.');
+      throw new Error('Choose a JPG, PNG, WebP, or GIF.');
     }
 
     const image = new Image();
@@ -20,7 +20,7 @@
     // WebKit. The browser's image decoder applies the camera's EXIF rotation.
     await new Promise((resolve, reject) => {
       const reader = new FileReader();
-      const fail = () => reject(new Error('Couldn’t open that photo. Try a JPG, PNG, or WebP.'));
+      const fail = () => reject(new Error('Couldn’t open that photo. Try a JPG, PNG, WebP, or GIF.'));
       image.onload = resolve;
       image.onerror = fail;
       reader.onerror = fail;

@@ -95,7 +95,7 @@
     // A second, bounded crop pass picks up smaller faces in group portraits.
     // Use the original photo only as a source, so all returned coordinates stay in its pixel space.
     const short = Math.min(width, height);
-    if (short >= 260 && !(faces.length === 1 && eyeSpan(faces[0]) > short * 0.29)) {
+    if (mode === 'IMAGE' && short >= 260 && !(faces.length === 1 && eyeSpan(faces[0]) > short * 0.29)) {
       const tile = Math.min(short, Math.max(220, short * 0.68));
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = Math.min(384, Math.round(tile));

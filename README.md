@@ -4,6 +4,8 @@ Upload a portrait, choose a clown look, and drag either eye, the nose, or the mo
 
 In group photos, each detected face starts with its own look. Tap a face to edit its style, fit, and intensity. Choose **Save image** on mobile or **Download image** on desktop for a framed PNG, a transparent PNG sticker, or a looping GIF. **Live booth** applies makeup through the camera and takes three photos for a strip using a wink or the shutter button. All photo and video processing runs on your device.
 
+For an uploaded GIF, choose a look and fit the makeup on the first frame. The booth carries the fit through the animation, adds the print border, and keeps the frame delays and loop count. **Download GIF** (or **Save GIF** on mobile) saves the animated preview. Larger GIFs are scaled to a 640-pixel working edge before framing.
+
 On iPhone and iPad, open the image’s save options and choose **Save Image** when offered. On Android, available photo apps depend on the installed share targets. The mobile preview also supports touching and holding the image or downloading the original file.
 
 [Open Clown Booth](https://clownbooth.com/)
