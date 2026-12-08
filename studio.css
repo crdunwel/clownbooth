@@ -237,8 +237,8 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 .fit-bottom > div { display: flex; gap: 14px; }
 .fit-bottom button { min-height: 40px; }
 #fit-cancel { white-space: nowrap; }
-#fitting.refining { width: 700px; }
-.refining #drag-instructions { margin: 1px 0 12px; color: var(--muted); font-size: .87rem; }
+#fitting:is(.refining, .picking-face) { width: 700px; }
+.refining #drag-instructions, #pick-status { margin: 1px 0 12px; color: var(--muted); font-size: .87rem; }
 .fit-heading h2 { flex: 1; }
 #fit-tools-toggle, #fit-close {
   background: transparent; color: var(--ink); font-weight: 600; border: 1px solid var(--line); border-radius: 6px;
@@ -252,13 +252,13 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   #fit-keys { display: none; }
   #fitting:not(.refining) .fit-bottom { justify-content: flex-end; }
 }
-.refining .fit-layout { grid-template-columns: minmax(0, 1fr); }
-.refining #fit-surface {
+:is(.refining, .picking-face) .fit-layout { grid-template-columns: minmax(0, 1fr); }
+:is(.refining, .picking-face) #fit-surface {
   width: min(100%, calc(clamp(125px, 100dvh - 220px, 550px) * var(--fit-aspect, 1)));
-  cursor: default;
   user-select: none;
   -webkit-user-select: none;
 }
+.refining #fit-surface { cursor: default; }
 .refining #fit-photo { cursor: inherit; }
 .refining.tools-open #fit-photo { cursor: pointer; }
 .refining #fit-surface.zoomed #fit-photo { cursor: grab; }

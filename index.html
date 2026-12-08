@@ -338,6 +338,7 @@
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>
       <button type="button" id="fit-close" aria-label="Cancel edits" title="Cancel edits" hidden>×</button>
     </div>
+    <p id="pick-status" role="status" hidden></p>
     <p id="drag-instructions" hidden>Drag to move. Tap a dot to resize.<span class="zoom-sr"> You can also nudge a focused dot with the arrow keys.</span></p>
     <div id="fit-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="fit-layout">
@@ -386,6 +387,7 @@
           <button id="rotate-reset" type="button" aria-label="Reset makeup rotation" disabled>Reset</button>
         </div>
       </div>
+      <button type="button" class="text-button" id="fit-repick" hidden>Choose another face</button>
       <button type="button" class="text-button" id="fit-replace">Place points again</button>
     </div>
     <div class="fit-bottom">
@@ -400,7 +402,7 @@
           <input id="fit-size" type="range" min="50" max="175" step="5" value="100">
         </div>
       </div>
-      <div class="fit-actions"><button type="button" class="text-button" id="fit-back" disabled>Back</button><button type="button" class="button secondary small" id="fit-cancel">Cancel</button><button type="button" class="button primary small" id="fit-apply" hidden>Done</button></div>
+      <div class="fit-actions"><button type="button" class="text-button" id="fit-manual" hidden>Place points by hand</button><button type="button" class="text-button" id="fit-back" disabled>Back</button><button type="button" class="button secondary small" id="fit-cancel">Cancel</button><button type="button" class="button primary small" id="fit-apply" hidden>Done</button></div>
     </div>
   </div></dialog>
 </body>

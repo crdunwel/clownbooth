@@ -59,6 +59,7 @@
   let draftAdjustments = {};
   let fitFrame = 0;
   let placementTrigger = null;
+  let tapSearch = null;
   const fitPhoto = el('fit-photo');
   const cardGrid = el('look-cards');
   const styleCards = [...cardGrid.querySelectorAll('[data-look]')];
@@ -107,7 +108,8 @@
     if (anchors || pending) {
       // Keep the already-painted people visible while the new face is being marked.
       const subject = pending || activeFace;
-      const faces = pending && anchors ? [...facesInView(), pending] : facesInView();
+      const faces = pending && !hasFaceFit() ? [] : [...facesInView()];
+      if (pending && anchors) faces.push(pending);
       for (let i = faces.length - 1; i >= 0; i--) {
         const face = faces[i];
         const selected = face === subject;
@@ -466,7 +468,6 @@
 
   el('add-face').addEventListener('click', event => {
     if (!current?.group || fitDialog.open) return;
-    if (hasFaceFit()) newFace = createFace({anchors:activeFace.anchors}, 0, false, {});
     openPlacement(event.detail === 0, el('add-face'));
   });
 
@@ -542,6 +543,7 @@
   }
 
   function beginOpening(message) {
+    stopTapSearch();
     stopGroupSearch();
     ++loadId;
     if (downloads.open) downloads.close();
@@ -929,11 +931,20 @@
   el('fit-tools-toggle').addEventListener('click', () => showTools(el('fit-tools').hidden));
   el('fit-close').addEventListener('click', () => fitDialog.close());
 
-  function setRefining(refining) {
+  function setFitMode(mode) {
+    stopTapSearch();
+    const refining = mode === 'refine';
+    const picking = mode === 'pick';
     const surface = el('fit-surface');
     fitDialog.classList.toggle('refining', refining);
-    fitDialog.querySelector('.fit-guide').hidden = refining;
-    for (const id of ['fit-count', 'fit-progress', 'fit-keys', 'fit-back', 'fit-marks', 'fit-cancel', 'fit-target-label']) {
+    fitDialog.classList.toggle('picking-face', picking);
+    el('pick-status').hidden = el('fit-manual').hidden = !picking;
+    el('fit-repick').hidden = !refining || !newFace;
+    fitDialog.querySelector('.fit-guide').hidden = picking || refining;
+    for (const id of ['fit-count', 'fit-progress', 'fit-back', 'fit-target-label']) {
+      el(id).hidden = picking || refining;
+    }
+    for (const id of ['fit-keys', 'fit-marks', 'fit-cancel']) {
       el(id).hidden = refining;
     }
     for (const id of ['drag-instructions', 'fit-handles', 'fit-apply', 'fit-size-tools', 'fit-tools-toggle', 'fit-close']) {
@@ -944,7 +955,8 @@
     el(refining ? 'tools-zoom' : 'guide-zoom').append(viewTools);
     surface.setAttribute('role', refining ? 'group' : 'button');
     surface.tabIndex = refining ? -1 : 0;
-    surface.setAttribute('aria-describedby', refining ? 'drag-instructions' : 'fit-prompt fit-keys');
+    const prompt = picking ? 'pick-status fit-keys' : 'fit-prompt fit-keys';
+    surface.setAttribute('aria-describedby', refining ? 'drag-instructions' : prompt);
   }
 
   function setRotation(degrees) {
@@ -964,10 +976,10 @@
   el('rotate-right').addEventListener('click', () => setRotation(draftRotation + 5));
   el('rotate-reset').addEventListener('click', () => setRotation(0));
 
-  function startRefining(anchors, degrees = 0) {
+  function startRefining(anchors, degrees = 0, title = 'Adjust makeup') {
     draftAnchors = { ...anchors };
-    setRefining(true);
-    el('fit-title').textContent = 'Adjust makeup';
+    setFitMode('refine');
+    el('fit-title').textContent = title;
     sizeFeature.querySelector('[value="cheeks"]').disabled = look === 'pierrot';
     chooseSizeFeature('all');
     el('fit-surface').setAttribute('aria-label', 'Makeup placement points');
@@ -979,7 +991,7 @@
     draftAnchors = null;
     draftRotation = 0;
     handles.hide();
-    setRefining(false);
+    setFitMode('guide');
     el('fit-title').textContent = placementTrigger === el('add-face') ? 'Mark the new face' : 'Place the points';
     renderPortrait(fitPhoto, null);
     const example = el('fit-example-art');
@@ -994,9 +1006,81 @@
     el('fit-surface').focus({ preventScroll: true });
   }
 
+  function startFacePicker(keyboard) {
+    newFace = createFace({anchors:activeFace.anchors}, 0, false, {});
+    draftAnchors = null;
+    draftAdjustments = {};
+    selectedPoints = [];
+    cursor = {x:photo.width / 2, y:photo.height / 2};
+    showCursor = keyboard;
+    handles.hide();
+    fitView.reset();
+    setFitMode('pick');
+    el('fit-title').textContent = 'Tap the missed face';
+    el('pick-status').textContent = 'Aim for the nose.';
+    el('fit-surface').setAttribute('aria-label', 'Choose the missed face');
+    renderPortrait(fitPhoto, null);
+    drawFitMarks();
+    el('fit-surface').focus({preventScroll:true});
+  }
+
+  function stopTapSearch() {
+    tapSearch?.abort();
+    tapSearch = null;
+  }
+
+  function estimateAtTap(point, known) {
+    const distance = face => Math.hypot(face.anchors.nose.x - point.x, face.anchors.nose.y - point.y);
+    const nearby = known.reduce((best, face) => !best || distance(face) < distance(best) ? face : best, null);
+    const short = Math.min(photo.width, photo.height);
+    const eyes = nearby?.anchors;
+    const span = Math.min(short * 0.55, eyes
+      ? Math.hypot(eyes.rightEye.x - eyes.leftEye.x, eyes.rightEye.y - eyes.leftEye.y)
+      : short * 0.12);
+    // Keep the entire editable fit on the photo, even for a tap near its edge.
+    const x = Math.max(span / 2, Math.min(photo.width - span / 2, point.x));
+    const y = Math.max(0, Math.min(photo.height - 1.07 * span, point.y - 0.65 * span));
+    return window.ClownPhoto.template(x, y, span);
+  }
+
+  async function fitAtTap(point) {
+    stopTapSearch();
+    const job = new AbortController();
+    tapSearch = job;
+    const portrait = current;
+    const known = hasFaceFit() ? portrait.faces : [];
+    cursor = point;
+    showCursor = true;
+    drawFitMarks();
+    el('pick-status').textContent = 'Finding the eyes, nose, and mouth…';
+    let result, timer;
+    try {
+      result = await Promise.race([
+        window.ClownMesh.detectAt(portrait.source, point, known, job.signal),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })
+      ]);
+    } catch {
+      // A tap still provides a useful starting fit if the model is unavailable.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (tapSearch !== job || current !== portrait || !fitDialog.open) return;
+    stopTapSearch();
+    if (!result && window.ClownMesh.faceAtPoint(known, point)) {
+      el('pick-status').textContent = 'That face already has paint. Tap another face.';
+      return;
+    }
+    const anchors = result?.anchors || estimateAtTap(point, known);
+    draftBaseSizes = window.ClownPhoto.measureSizes(portrait.source, anchors);
+    newFace = createFace(result || {anchors}, 0, Boolean(result), draftBaseSizes);
+    startRefining(anchors, 0, result ? 'Check the fit' : 'Check estimated fit');
+    fitView.frameFace(anchors, photo.width, photo.height);
+  }
+
   function openPlacement(keyboard, trigger = el('place')) {
     if (document.querySelector('dialog[open]')) return;
     stopGroupSearch();
+    newFace = null;
     placementTrigger = trigger;
     // Establish the return target even in browsers that don't focus clicked buttons.
     placementTrigger.focus({ preventScroll: true });
@@ -1015,7 +1099,9 @@
       if (!gifJob?.blob) clearGifJob();
       updateGifControls();
     }
-    if (!newFace && hasFaceFit()) {
+    if (trigger === el('add-face')) {
+      startFacePicker(keyboard);
+    } else if (hasFaceFit()) {
       startRefining(activeFace.anchors, activeFace.rotation);
       fitView.frameFace(turnAnchors(activeFace.anchors, activeFace.rotation), photo.width, photo.height);
     } else startGuide(keyboard);
@@ -1032,17 +1118,20 @@
     }
     const bounds = el('fit-photo').getBoundingClientRect();
     showCursor = false;
-    mark({
+    const point = {
       x: clamp((event.clientX - bounds.left) / bounds.width, 1) * photo.width,
       y: clamp((event.clientY - bounds.top) / bounds.height, 1) * photo.height
-    });
+    };
+    if (fitDialog.classList.contains('picking-face')) fitAtTap(point);
+    else mark(point);
   });
   el('fit-surface').addEventListener('keydown', event => {
     if (draftAnchors) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       showCursor = true;
-      mark(cursor);
+      if (fitDialog.classList.contains('picking-face')) fitAtTap(cursor);
+      else mark(cursor);
       return;
     }
     const moves = { ArrowUp: [0,-1], ArrowDown: [0,1], ArrowLeft: [-1,0], ArrowRight: [1,0] };
@@ -1064,12 +1153,19 @@
     draftBaseSizes = activeFace.baseSizes;
     startRefining(activeFace.anchors, activeFace.rotation);
   });
+  el('fit-manual').addEventListener('click', event => startGuide(event.detail === 0));
+  el('fit-repick').addEventListener('click', event => startFacePicker(event.detail === 0));
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-apply').addEventListener('click', () => {
     if (!draftAnchors) return;
     if (newFace) {
+      if (hasFaceFit()) current.faces.push(newFace);
+      else current.faces[0] = newFace;
       activeFace = newFace;
-      current.faces.push(newFace);
+      if (newFace.detected) {
+        current.detected = true;
+        if (current.animation?.kind === 'video') current.animation.fitDetected = true;
+      }
       newFace = null;
     }
     if (!activeFace.detected) activeFace.guideAnchors = draftAnchors;
@@ -1088,6 +1184,7 @@
   el('fit-cancel').addEventListener('click', () => fitDialog.close());
   fitDialog.addEventListener('close', () => {
     if (fitDialog.open) return;
+    stopTapSearch();
     newFace = null;
     if (placementTrigger === el('face-paint') && !hasFaceFit()) {
       current.useFacePaint = false;

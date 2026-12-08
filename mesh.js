@@ -75,6 +75,71 @@
     const d = Math.min(eyeSpan(a), eyeSpan(b));
     return Math.hypot(a.anchors.nose.x - b.anchors.nose.x, a.anchors.nose.y - b.anchors.nose.y) < 0.85 * d;
   }
+
+  // A tilted face-sized oval in source coordinates. Using the same four anchors
+  // here also handles portraits that were placed by hand or with the basic detector.
+  function tapDistance(anchors, point) {
+    const {leftEye, rightEye} = anchors;
+    const dx = rightEye.x - leftEye.x, dy = rightEye.y - leftEye.y;
+    const spanSquared = dx * dx + dy * dy;
+    if (spanSquared < 1) return Infinity;
+    const x = point.x - (leftEye.x + rightEye.x) / 2;
+    const y = point.y - (leftEye.y + rightEye.y) / 2;
+    const across = (x * dx + y * dy) / spanSquared;
+    const down = (y * dx - x * dy) / spanSquared;
+    return Math.hypot(across / 1.25, (down - 0.22) / 1.65);
+  }
+
+  function faceAtPoint(faces, point) {
+    let closest = null, bestDistance = 1;
+    for (const face of faces) {
+      const distance = tapDistance(face.anchors, point);
+      if (distance <= bestDistance) {
+        closest = face;
+        bestDistance = distance;
+      }
+    }
+    return closest;
+  }
+
+  async function detectAt(source, point, knownFaces = [], signal) {
+    signal?.throwIfAborted();
+    const width = source.videoWidth || source.naturalWidth || source.width;
+    const height = source.videoHeight || source.naturalHeight || source.height;
+    if (!width || !height || !Number.isFinite(point.x) || !Number.isFinite(point.y) ||
+        point.x < 0 || point.y < 0 || point.x >= width || point.y >= height) return null;
+    const task = await model('IMAGE');
+    signal?.throwIfAborted();
+    const short = Math.min(width, height);
+    const distanceToTap = f => Math.hypot(f.anchors.nose.x - point.x, f.anchors.nose.y - point.y);
+    const nearby = [...knownFaces].sort((a, b) => distanceToTap(a) - distanceToTap(b))[0];
+    const sides = [short * 0.12, short * 0.06, short * 0.25, short * 0.5, short, 32];
+    if (nearby) sides.unshift(eyeSpan(nearby) * 7.5);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    let best = null, bestDistance = 1;
+    // A tight crop can separate overlapping faces. Larger fields of view cover
+    // taps on close-ups. Outside the image, pad the crop to keep the tap centered.
+    for (const side of new Set(sides.map(value => Math.max(24, 8 * Math.round(value / 8))))) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+      const x = point.x - side / 2, y = point.y - side / 2;
+      ctx.fillStyle = '#a5a5a5';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source, x, y, side, side, 0, 0, canvas.width, canvas.height);
+      for (const face of readFaces(task.detect(canvas), x, y, side, side)) {
+        if (Object.values(face.anchors).some(p => p.x < 0 || p.y < 0 || p.x >= width || p.y >= height)) continue;
+        if (knownFaces.some(existing => sameFace(existing, face))) continue;
+        const distance = tapDistance(face.anchors, point);
+        if (distance <= bestDistance) {
+          best = face;
+          bestDistance = distance;
+        }
+      }
+    }
+    return best;
+  }
   function offsets(full, size, limit) {
     const count = Math.min(limit, Math.ceil((full - size) / (0.78 * size)) + 1);
     return Array.from({ length: count }, (_, i) => count === 1 ? 0 : (full - size) * i / (count - 1));
@@ -221,5 +286,5 @@
     return reference;
   }
 
-  window.ClownMesh = { detect, sameFace, warp, referenceFace, closeVideo };
+  window.ClownMesh = { detect, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
 })();

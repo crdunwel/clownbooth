@@ -367,5 +367,5 @@
     return initial;
   }
 
-  window.ClownPhoto = { load, fit, fitVideo, measureSizes };
+  window.ClownPhoto = { load, fit, fitVideo, measureSizes, template };
 })();
