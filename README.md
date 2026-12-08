@@ -6,6 +6,8 @@ In group photos, each detected face starts with its own look. Tap a face to edit
 
 For an uploaded GIF, choose a look and fit the makeup on the first frame. The booth carries the fit through the animation, adds the print border, and keeps the frame delays and loop count. **Download GIF** (or **Save GIF** on mobile) saves the animated preview. Larger GIFs are scaled to a 640-pixel working edge before framing.
 
+Videos up to 15 seconds use the same placement controls and export as silent, looping GIFs. Choose an MP4, MOV, or WebM encoded in a format your browser can play. The booth samples the clip at up to 12 frames per second and looks for a face beyond the opening frame if needed.
+
 On iPhone and iPad, open the image’s save options and choose **Save Image** when offered. On Android, available photo apps depend on the installed share targets. The mobile preview also supports touching and holding the image or downloading the original file.
 
 [Open Clown Booth](https://clownbooth.com/)

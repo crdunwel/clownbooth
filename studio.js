@@ -39,10 +39,11 @@
   let look = 'classic';
   let after = true;
   let loadId = 0;
+  let opening;
   let paintFrame = 0;
   const gifPreview = el('gif-preview');
   const gifPlay = el('gif-play');
-  let gifTools;
+  const animationScripts = new Map();
   let gifJob = null;
   let gifPaused = false;
   let selectedPoints = [];
@@ -144,20 +145,37 @@
     ctx.fillText(el('print-credit').textContent, center, photoBottom + paperWidth * 0.132);
   }
 
-  function loadGifTools() {
-    if (!gifTools) {
-      const load = (file, globalName) => new Promise((resolve, reject) => {
-        if (window[globalName]) return resolve();
+  function loadAnimationScript(file) {
+    if (!animationScripts.has(file)) {
+      const ready = new Promise((resolve, reject) => {
         const script = document.createElement('script');
         script.src = window.ClownAssets.url('assets/effects/' + file);
         script.onload = () => { script.remove(); resolve(); };
-        script.onerror = () => { script.remove(); reject(new Error('Couldn’t open the GIF editor. Try again.')); };
+        script.onerror = () => {
+          script.remove();
+          animationScripts.delete(file);
+          reject(new Error('Couldn’t open the animation editor. Try again.'));
+        };
         document.head.append(script);
       });
-      gifTools = Promise.all([load('gif-source.js', 'ClownGifSource'), load('gif-render.js', 'ClownGifRender')])
-        .catch(error => { gifTools = null; throw error; });
+      animationScripts.set(file, ready);
     }
-    return gifTools;
+    return animationScripts.get(file);
+  }
+
+  async function openAnimation(file, signal) {
+    const signature = await file.slice(0, 6).text();
+    const isGif = signature === 'GIF89a' || signature === 'GIF87a' ||
+      file.type === 'image/gif' || (!file.type && /\.gif$/i.test(file.name));
+    const isVideo = /^video\//i.test(file.type) || /\.(mp4|m4v|mov|webm)$/i.test(file.name);
+    if (!isGif && !isVideo) return null;
+    signal.throwIfAborted();
+    await Promise.all([
+      loadAnimationScript(isGif ? 'gif-source.js' : 'video-source.js'),
+      loadAnimationScript('gif-render.js'),
+    ]);
+    signal.throwIfAborted();
+    return isGif ? window.ClownGifSource.readGifSource(file) : window.ClownVideoSource.readVideoSource(file, signal);
   }
 
   function clearGifJob() {
@@ -173,10 +191,10 @@
   }
 
   function updateGifControls() {
-    const isGif = Boolean(current?.gif);
+    const exportsGif = Boolean(current?.animation);
     const ready = Boolean(gifJob?.blob);
     const busy = el('preview').getAttribute('aria-busy') === 'true';
-    const canPlay = ready && current.gif.frameCount > 1;
+    const canPlay = ready && current.animation.frameCount > 1;
     const playing = canPlay && !gifPaused && !fitDialog.open;
     gifPlay.hidden = !canPlay;
     gifPlay.disabled = busy;
@@ -190,18 +208,18 @@
       print.removeAttribute('aria-hidden');
     }
     const save = el('save');
-    save.disabled = busy || (isGif && !ready && !gifJob?.failed);
-    el('save-label').textContent = isGif && gifJob?.failed ? 'Retry GIF' :
-      isGif && !ready ? (gifJob?.percent ? 'Preparing GIF · ' + gifJob.percent + '%' : 'Preparing GIF…') :
-      (window.ClownSave.mobile ? 'Save ' : 'Download ') + (isGif ? 'GIF' : 'image');
-    if (!isGif || window.ClownSave.mobile) {
+    save.disabled = busy || (exportsGif && !ready && !gifJob?.failed);
+    el('save-label').textContent = exportsGif && gifJob?.failed ? 'Retry GIF' :
+      exportsGif && !ready ? (gifJob?.percent ? 'Preparing GIF · ' + gifJob.percent + '%' : 'Preparing GIF…') :
+      (window.ClownSave.mobile ? 'Save ' : 'Download ') + (exportsGif ? 'GIF' : 'image');
+    if (!exportsGif || window.ClownSave.mobile) {
       save.setAttribute('aria-haspopup', 'dialog');
-      save.setAttribute('aria-controls', isGif ? 'save-media-dialog' : 'download-options');
+      save.setAttribute('aria-controls', exportsGif ? 'save-media-dialog' : 'download-options');
     } else {
       save.removeAttribute('aria-haspopup');
       save.removeAttribute('aria-controls');
     }
-    if (isGif && current.faces.length > 1) updateGroupHint(playing);
+    if (exportsGif && current.faces.length > 1) updateGroupHint(playing);
   }
 
   gifPlay.addEventListener('click', () => {
@@ -215,13 +233,13 @@
   });
 
   function prepareGif() {
-    if (!current.gif || gifJob || fitDialog.open) return;
+    if (!current.animation || gifJob || fitDialog.open || el('preview').getAttribute('aria-busy') === 'true') return;
     const job = { controller: new AbortController() };
     gifJob = job;
     // Sliders update the poster immediately. Encode when the user settles on a look.
     job.timer = setTimeout(async () => {
       try {
-        const blob = await window.ClownGifRender.encode(current.gif, {
+        const blob = await window.ClownGifRender.encode(current.animation, {
           frame: snapshot(print), photoRect: { ...printImageRect }, faces: after ? current.faces : [],
           signal: job.controller.signal,
           onFrame(done, total) {
@@ -265,7 +283,7 @@
   }
 
   function compare(withPaint) {
-    if (current?.gif) {
+    if (current?.animation) {
       clearGifJob();
       updateGifControls();
       el('save-notice').textContent = '';
@@ -276,7 +294,7 @@
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], gif = null) {
+  function setPortrait(source, anchors, name, isSample, detected = false, baseSizes = {}, detectedFaces = [], animation = null) {
     const looks = Object.keys(styles);
     const firstLook = looks.indexOf(look);
     const fallback = { anchors };
@@ -288,7 +306,7 @@
       manuallyPlaced: false
     }));
     clearGifJob();
-    current = { source, name, isSample, detected, pickedLook: false, faces, gif };
+    current = { source, name, isSample, detected, pickedLook: false, faces, animation };
     activeFace = faces[0];
     gifPaused = matchMedia('(prefers-reduced-motion: reduce)').matches;
     updateGifControls();
@@ -320,7 +338,7 @@
   }
 
   function updateFaceTargets() {
-    if (current?.gif) {
+    if (current?.animation) {
       // Small and long clips can export at a lower resolution than their poster.
       gifPreview.style.width = print.clientWidth + 'px';
       gifPreview.style.height = print.clientHeight + 'px';
@@ -361,20 +379,22 @@
     }
   }
 
-  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = [], gif = null) {
+  function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = [], animation = null) {
     if (fitDialog.open) {
       placementTrigger = null;
       fitDialog.close();
     }
-    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces, gif);
+    setPortrait(source, anchors, name, isSample, detected, baseSizes, faces, animation);
     displayLook();
-    el('look-intro').textContent = gif ? 'Pick a look to fit the first frame.' : isSample ? 'Pick a look to check the fit.' :
+    el('look-intro').textContent = animation?.kind === 'video' ? 'Pick a look to fit the face in your clip.' :
+      animation ? 'Pick a look to fit the first frame.' : isSample ? 'Pick a look to check the fit.' :
       (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
     el('place').classList.remove('fit-suggested');
     el('filename').textContent = name;
     el('filename').title = name;
     el('restore').hidden = isSample;
-    el('choose-next').textContent = (gif ? 'GIF' : 'Photo') + ' ready · Choose a look';
+    const mediaName = animation?.kind === 'video' ? 'Video' : animation ? 'GIF' : 'Photo';
+    el('choose-next').textContent = mediaName + ' ready · Choose a look';
     el('drop-hint').hidden = !isSample;
     el('placement-tip').textContent = isSample ? 'Move or resize the paint.' :
       (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
@@ -391,49 +411,61 @@
     updateGifControls();
   }
 
-  async function useSample() {
-    const id = ++loadId;
+  function beginOpening(message) {
+    ++loadId;
+    opening?.abort();
+    opening = new AbortController();
+    if (gifJob && !gifJob.blob) clearGifJob();
     setLoading(true);
-    el('notice').textContent = 'Opening the sample…';
+    el('notice').textContent = message;
+    return opening.signal;
+  }
+
+  function finishOpening(signal) {
+    if (signal.aborted) return;
+    setLoading(false);
+    if (current?.animation && !gifJob) queueDraw();
+  }
+
+  async function useSample() {
+    const signal = beginOpening('Opening the sample…');
     try {
       await loadSample();
-      if (id !== loadId) return;
+      if (signal.aborted) return;
       showPhoto(sample, sampleFit, sampleName, true);
     } catch {
-      if (id === loadId) el('notice').textContent = 'Upload a portrait to start painting.';
+      if (!signal.aborted) el('notice').textContent = 'Upload a portrait to start painting.';
     } finally {
-      if (id === loadId) setLoading(false);
+      finishOpening(signal);
     }
   }
 
   async function upload(file) {
     if (!file) return;
-    const id = ++loadId;
-    setLoading(true);
-    el('notice').textContent = 'Opening your photo…';
+    const signal = beginOpening('Opening your file…');
     try {
-      const signature = await file.slice(0, 6).text();
-      const isGif = signature === 'GIF89a' || signature === 'GIF87a' ||
-        file.type === 'image/gif' || (!file.type && /\.gif$/i.test(file.name));
-      let gif = null;
-      if (isGif) {
-        await loadGifTools();
-        if (id !== loadId) return;
-        gif = await window.ClownGifSource.readGifSource(file);
-      }
-      const source = gif ? gif.poster : await window.ClownPhoto.load(file);
-      if (id !== loadId) return;
+      const animation = await openAnimation(file, signal);
+      signal.throwIfAborted();
+      const source = animation ? animation.poster : await window.ClownPhoto.load(file);
+      signal.throwIfAborted();
       el('notice').textContent = 'Finding eyes, nose, and mouth…';
       // Give the progress message a frame before cached detection starts CPU work.
       await new Promise(resolve => setTimeout(resolve, 20));
-      if (id !== loadId) return;
-      const { anchors, detected, sizes, faces } = await window.ClownPhoto.fit(source);
-      if (id !== loadId) return;
-      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true, sizes, faces, gif);
+      signal.throwIfAborted();
+      const fit = animation?.kind === 'video'
+        ? await window.ClownPhoto.fitVideo(animation, signal)
+        : await window.ClownPhoto.fit(source);
+      signal.throwIfAborted();
+      if (animation?.kind === 'video') {
+        animation.fitFrameIndex = fit.fitFrameIndex;
+        animation.fitDetected = fit.detected === true;
+      }
+      showPhoto(fit.poster || source, fit.anchors, file.name || 'Your portrait', false,
+        fit.detected === true, fit.sizes, fit.faces, animation);
     } catch (error) {
-      if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that file. Try a JPG, PNG, WebP, or GIF.';
+      if (!signal.aborted) el('notice').textContent = error.message || 'Couldn’t open that file. Try another photo, GIF, or short video.';
     } finally {
-      if (id === loadId) setLoading(false);
+      finishOpening(signal);
     }
   }
 
@@ -713,7 +745,7 @@
     draftBaseSizes = activeFace.baseSizes;
     draftAdjustments = { ...activeFace.adjustments };
     fitDialog.showModal();
-    if (current.gif) {
+    if (current.animation) {
       if (!gifJob?.blob) clearGifJob();
       updateGifControls();
     }
@@ -795,7 +827,7 @@
     handles.hide();
     fitView.reset();
     fitPhoto.width = fitPhoto.height = 1;
-    if (current?.gif) {
+    if (current?.animation) {
       updateGifControls();
       queueDraw();
     }
@@ -806,7 +838,7 @@
   const downloads = el('download-options');
   if (window.ClownSave.mobile) el('save-label').textContent = 'Save image';
   el('save').addEventListener('click', () => {
-    if (!current?.gif) return downloads.showModal();
+    if (!current?.animation) return downloads.showModal();
     if (gifJob?.failed) return compare(after);
     if (!gifJob?.blob) return;
     try {

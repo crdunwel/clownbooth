@@ -309,14 +309,14 @@
     return detectorLoading;
   }
 
-  async function fit(canvas) {
+  async function fit(canvas, probe = false) {
     if (Math.min(canvas.width, canvas.height) >= 24) {
       let timer;
       try {
         // Let the first photo use basic placement if the model download stalls.
         const faces = await Promise.race([
-          window.ClownMesh.detect(canvas),
-          new Promise(resolve => { timer = setTimeout(() => resolve([]), 15000); }),
+          window.ClownMesh.detect(canvas, probe ? 'FRAME' : 'IMAGE'),
+          new Promise(resolve => { timer = setTimeout(() => resolve([]), probe ? 800 : 15000); }),
         ]);
         if (faces.length) return { faces, anchors: faces[0].anchors, sizes: measureSizes(canvas, faces[0].anchors), estimated: true, detected: true };
       } catch {
@@ -325,15 +325,42 @@
         clearTimeout(timer);
       }
       try {
-        const detector = await loadDetector();
+        const detector = probe ? window.ClownLandmarks : await loadDetector();
         const face = await detector?.detect(canvas);
         if (face) return { anchors: face.anchors, sizes: measureSizes(canvas, face.anchors), estimated: true, detected: true };
       } catch {
         // The original contrast-based estimate also works without the detector.
       }
     }
-    return approximateFit(canvas);
+    return probe ? null : approximateFit(canvas);
   }
 
-  window.ClownPhoto = { load, fit, measureSizes };
+  async function fitVideo(source, signal) {
+    signal.throwIfAborted();
+    const first = await fit(source.poster);
+    signal.throwIfAborted();
+    const initial = { ...first, poster: source.poster, fitFrameIndex: 0 };
+    if (first.detected || source.frameCount === 1) return initial;
+
+    // A clip can open on a title card. Try an early frame, then sample across
+    // its duration. Export still starts at zero and includes the entire clip.
+    const last = source.frameCount - 1;
+    const indices = [...new Set([Math.min(3, last), Math.round(last / 4),
+      Math.round(last / 2), last])].filter(index => index > 0).sort((a,b) => a-b);
+    for await (const {canvas, index} of source.frames(signal, indices)) {
+      const found = await fit(canvas, true);
+      signal.throwIfAborted();
+      if (found?.detected) {
+        // The source reuses its decoder canvas on subsequent seeks.
+        const poster = document.createElement('canvas');
+        poster.width = canvas.width;
+        poster.height = canvas.height;
+        poster.getContext('2d').drawImage(canvas, 0, 0);
+        return { ...found, poster, fitFrameIndex: index };
+      }
+    }
+    return initial;
+  }
+
+  window.ClownPhoto = { load, fit, fitVideo, measureSizes };
 })();

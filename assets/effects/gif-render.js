@@ -108,14 +108,20 @@
       Math.hypot(face.anchors.nose.x-face.guideAnchors.nose.x, face.anchors.nose.y-face.guideAnchors.nose.y)
       < Math.max(8, span(face.guideAnchors)*1.4));
     const bases = faces.map((face,i) => meshFaces[i] ? face.guideAnchors : face.anchors);
-    const signature = JSON.stringify(bases);
+    const referenceIndex = source.fitFrameIndex ?? 0;
+    // If the sparse fitting pass missed a brief appearance, keep looking as
+    // the video renders. A user who marked a face explicitly can track it by hand.
+    const searchForFace = source.kind === 'video' && source.fitDetected === false &&
+      faces.length === 1 && !faces[0].manuallyPlaced;
+    const signature = JSON.stringify([bases, referenceIndex, searchForFace, meshFaces]);
     let cache = trackingCache.get(source);
     if (!cache || cache.signature !== signature) {
       cache = {signature, frames:[]};
       trackingCache.set(source,cache);
     }
-    let useModel = meshFaces.some(Boolean);
+    let useModel = searchForFace || meshFaces.some(Boolean);
     let last = bases;
+    let visible = faces.map(() => false);
     let prevGray;
     const ratio = Math.min(1, 224/Math.max(source.width,source.height));
     const w = Math.max(1, Math.round(source.width*ratio)), h = Math.max(1, Math.round(source.height*ratio));
@@ -133,9 +139,13 @@
         gray[i] = (rgba[p]*.299 + rgba[p+1]*.587 + rgba[p+2]*.114)*rgba[p+3]/255;
       }
       let tracks = cache.frames[index];
-      if (!tracks && !index) tracks = bases.map(anchors => ({anchors, visible:true}));
+      if (!tracks && index === referenceIndex && !searchForFace) {
+        tracks = bases.map(anchors => ({anchors, visible:true}));
+      }
       if (!tracks) {
-        const predictions = last.map(points => predict(points, prevGray, gray, w, h, w/source.width, h/source.height));
+        const predictions = last.map((anchors,i) => visible[i]
+          ? predict(anchors, prevGray, gray, w, h, w/source.width, h/source.height)
+          : {anchors, matched:false});
         let candidates = [];
         if (useModel) {
           try { candidates = await window.ClownMesh.detect(canvas,'FRAME'); }
@@ -144,7 +154,7 @@
         }
         const pairs = [];
         predictions.forEach(({anchors},i) => {
-          if (!meshFaces[i]) return;
+          if (!meshFaces[i] && !searchForFace) return;
           candidates.forEach((candidate,j) => {
             const scale = span(candidate.anchors)/Math.max(1,span(anchors));
             const distance = Math.hypot(candidate.anchors.nose.x-anchors.nose.x, candidate.anchors.nose.y-anchors.nose.y);
@@ -160,11 +170,13 @@
         }
         tracks = predictions.map(({anchors,matched},i) => {
           if (matches.has(i)) return {...packMesh(matches.get(i)), visible:true};
-          return {anchors, visible:!useModel || !meshFaces[i] || matched};
+          const holdManual = !searchForFace && index >= referenceIndex && (!useModel || !meshFaces[i]);
+          return {anchors, visible:matched || holdManual};
         });
       }
       cache.frames[index] = tracks;
       last = tracks.map(t => t.anchors);
+      visible = tracks.map(t => t.visible);
       prevGray = gray;
       return tracks;
     }
@@ -196,7 +208,7 @@
       return {...face,sizes};
     });
     const motion = styles.length ? tracker(source,styles) : null;
-    const iterator = source.frames()[Symbol.asyncIterator]();
+    const iterator = source.frames(signal)[Symbol.asyncIterator]();
 
     async function next(index) {
       signal.throwIfAborted();
