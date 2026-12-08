@@ -16,7 +16,15 @@
     scallopTop: new Path2D('M -.28 -.048 C -.395 -.19 -.298 -.327 -.202 -.288 C -.247 -.478 -.069 -.532 .003 -.398 C .077 -.588 .26 -.523 .252 -.374 C .435 -.442 .472 -.232 .333 -.175 Q .298 -.113 .286 -.05 Q .082 -.204 -.116 -.123 Q -.224 -.09 -.28 -.048 Z'),
     scallopBottom: new Path2D('M -.215 .08 Q .046 .179 .284 .05 C .378 .14 .305 .257 .218 .218 C .203 .356 .074 .337 .035 .251 C -.068 .357 -.189 .25 -.146 .176 Q -.224 .174 -.215 .08 Z'),
     petal: new Path2D('M -.045 .003 C -.052 -.084 -.107 -.187 -.055 -.26 C -.027 -.309 .009 -.333 .038 -.297 C .155 -.161 .059 -.087 .042 .008 Q 0 -.009 -.045 .003 Z'),
-    petalVein: new Path2D('M -.012 -.047 Q -.018 -.167 .012 -.22 Q .016 -.131 .013 -.056 Z')
+    petalVein: new Path2D('M -.012 -.047 Q -.018 -.167 .012 -.22 Q .016 -.131 .013 -.056 Z'),
+    crescent: new Path2D('M -.16 -.48 C .09 -.61 .39 -.43 .40 -.14 C .423 .094 .26 .284 .048 .30 C .201 .186 .261 .050 .235 -.119 C .209 -.313 .052 -.475 -.16 -.48 Z'),
+    moonRim: new Path2D('M -.115 -.491 C .061 -.54 .237 -.465 .320 -.314 C .201 -.440 .061 -.483 -.115 -.491 Z'),
+    twinkle: new Path2D('M 0 -1 Q .085 -.15 .78 0 Q .13 .11 0 1 Q -.09 .15 -.78 0 Q -.13 -.11 0 -1 Z'),
+    candyBrow: new Path2D('M -.274 -.13 C -.14 -.28 .077 -.275 .183 -.367 Q .268 -.444 .302 -.516 C .335 -.304 .207 -.145 .039 -.148 Q -.164 -.168 -.274 -.097 Z'),
+    candyStripe: new Path2D('M -.048 .02 L .031 .02 L .257 -.57 L .172 -.57 Z'),
+    mintVane: new Path2D('M 0 0 C .108 -.292 .22 -.736 0 -1 A 1 1 0 0 1 .588 -.809 C .62 -.46 .222 -.210 0 0 Z'),
+    cloverStem: new Path2D('M -.025 -.022 C .006 .033 .104 .117 .253 .107 Q .27 .108 .26 .124 C .120 .177 -.027 .075 -.048 .004 Z'),
+    cloverLeaf: new Path2D('M 0 .008 C -.054 -.098 -.17 -.115 -.156 -.207 C -.145 -.285 -.059 -.292 -.007 -.228 C .053 -.305 .15 -.275 .158 -.202 C .170 -.11 .059 -.092 0 .008 Z')
   };
 
   // Absolute coordinate pairs let us project the lip curves as one continuous outline.
@@ -91,6 +99,68 @@
     ctx.fill();
   }
 
+  function moonEye(ctx) {
+    pigment(ctx, shapes.crescent, '#393063');
+    pigment(ctx, shapes.moonRim, '#a894d0');
+    dab(ctx, .313, -.169, .017, '#f7d778');
+  }
+
+  function moonCheek(ctx, side) {
+    ctx.scale(side * .125, .125);
+    pigment(ctx, shapes.twinkle, '#efbc50');
+    ctx.translate(1.05, -.56);
+    ctx.scale(.52, .52);
+    pigment(ctx, shapes.twinkle, '#ffe1a2');
+    dab(ctx, -.12, 2.12, .32, '#d79c41');
+  }
+
+  function peppermintEye(ctx) {
+    pigment(ctx, shapes.candyBrow, '#fff0d6');
+    ctx.clip(shapes.candyBrow);
+    // Clip the bands to a single swept brushstroke so its tapered ends stay crisp.
+    ctx.translate(-.32, 0);
+    for (let i = 0; i < 5; i++) {
+      pigment(ctx, shapes.candyStripe, '#c92e47');
+      ctx.translate(.155, 0);
+    }
+  }
+
+  function peppermintCheek(ctx, side) {
+    ctx.scale(side * .166, .157);
+    dab(ctx, 0, 0, 1, '#fff0d6');
+    for (let i = 0; i < 5; i++) {
+      pigment(ctx, shapes.mintVane, '#cd3448');
+      ctx.rotate(2 * Math.PI / 5);
+    }
+  }
+
+  function luckyEye(ctx) {
+    ctx.translate(.022, -.24);
+    pigment(ctx, shapes.cloverStem, '#246a49');
+    const leaves = [[-1.25, '#198554'], [1.18, '#177d51'], [-.04, '#32935b']];
+    for (const [angle, color] of leaves) {
+      ctx.save();
+      ctx.rotate(angle);
+      pigment(ctx, shapes.cloverLeaf, color);
+      ctx.restore();
+    }
+    dab(ctx, 0, -.008, .020, '#e9bd53');
+  }
+
+  function luckyCheek(ctx, side) {
+    ctx.scale(side, 1);
+    dab(ctx, -.10, .04, .034, '#eab751');
+    dab(ctx, -.011, -.046, .043, '#f6cd68');
+    dab(ctx, .084, .021, .032, '#d99a3a');
+    dab(ctx, .153, -.055, .022, '#edc165');
+  }
+
+  const motifs = {
+    moonbeam: { eye: moonEye, cheek: moonCheek },
+    peppermint: { eye: peppermintEye, cheek: peppermintCheek },
+    lucky: { eye: luckyEye, cheek: luckyCheek }
+  };
+
   function cheeks(ctx, nose, mouth, style, turn, size, mesh) {
     const rose = [[0, 'rgba(211,39,55,.75)'], [.55, 'rgba(223,54,70,.45)'], [1, 'rgba(218,46,62,0)']];
     const ochre = [[0, 'rgba(209,91,31,.68)'], [.55, 'rgba(225,119,53,.45)'], [1, 'rgba(225,119,53,0)']];
@@ -105,7 +175,10 @@
         ctx.scale(size * (cheek?.width ?? sideWidth(side, turn)), size);
         ctx.translate(-x, -y);
       }
-      if (style === 'harlequin') {
+      if (motifs[style]) {
+        ctx.translate(x - side * 0.045, y);
+        motifs[style].cheek(ctx, side);
+      } else if (style === 'harlequin') {
         ctx.translate(x + side * 0.052, y);
         pigment(ctx, shapes.lozenge, side < 0 ? '#98263e' : '#39263c');
         ctx.translate(0.078 * side, 0.087);
@@ -179,7 +252,9 @@
     if (eye) ctx.rotate(eye.angle);
     ctx.scale(side * (eye ? eye.width : sideWidth(side, turn)) * size, size);
     if (eye) ctx.translate(0, eye.lidOffset);
-    if (style === 'classic') {
+    if (motifs[style]) {
+      motifs[style].eye(ctx);
+    } else if (style === 'classic') {
       pigment(ctx, shapes.eyePeak, '#087e93');
       pigment(ctx, shapes.underEye, '#178ea1');
     } else if (style === 'pierrot') {
@@ -213,7 +288,10 @@
     harlequin: { rx: 0.135, ry: 0.104, rgb: [146, 37, 72],  highlight: '248,143,156' },
     bubblegum: { rx: 0.219, ry: 0.181, rgb: [242, 91, 157], highlight: '255,202,213' },
     sunburst:  { rx: 0.211, ry: 0.166, rgb: [246, 124, 49], highlight: '255,206,131' },
-    rodeo:     { rx: 0.202, ry: 0.173, rgb: [216, 64, 46],  highlight: '253,161,120' }
+    rodeo:     { rx: 0.202, ry: 0.173, rgb: [216, 64, 46],  highlight: '253,161,120' },
+    moonbeam:  { rx: 0.153, ry: 0.126, rgb: [142, 95, 155], highlight: '231,193,227' },
+    peppermint: { rx: 0.197, ry: 0.161, rgb: [208, 42, 64],  highlight: '255,167,162' },
+    lucky:     { rx: 0.176, ry: 0.143, rgb: [33, 133, 86],   highlight: '170,217,139' }
   };
   const noseBrushes = new Map();
 
@@ -273,18 +351,20 @@
     ctx.restore();
   }
 
+  const lipColors = { classic: '#d02443', pierrot: '#512f42', harlequin: '#a51f4c',
+    rodeo: '#a93527', bubblegum: '#de4685', sunburst: '#cb4925',
+    moonbeam: '#844266', peppermint: '#c82848', lucky: '#a83858' };
+
   function paintMouth(ctx, mouth, style, turn, size) {
     ctx.save();
     ctx.translate(mouth.x, mouth.y);
     if (size !== 1) ctx.scale(size, size);
-    if (style === 'pierrot' || style === 'harlequin') {
-      const color = style === 'harlequin' ? '#a51f4c' : '#512f42';
+    const color = lipColors[style] || lipColors.classic;
+    if (style === 'pierrot' || style === 'harlequin' || style === 'moonbeam') {
       if (style === 'harlequin') ctx.scale(1.12, 1.05);
       pigment(ctx, lipPath(lips.budUpper, turn), color);
       pigment(ctx, lipPath(lips.budLower, turn), color);
     } else {
-      const colors = { rodeo: '#a93527', bubblegum: '#de4685', sunburst: '#cb4925' };
-      const color = colors[style] || '#d02443';
       if (style === 'rodeo') ctx.scale(0.88, 0.84);
       if (style === 'bubblegum') ctx.scale(0.86, 1.05);
       if (style === 'sunburst') ctx.scale(1.07, 0.94);
@@ -366,7 +446,8 @@
   function paintLash(ctx, eye, style, size) {
     // A thin tapered ribbon follows this eyelid even when it is half-closed.
     const colors = { classic: '#096e83', pierrot: '#352432', harlequin: '#532943',
-      bubblegum: '#965585', sunburst: '#cb6625', rodeo: '#963927' };
+      bubblegum: '#965585', sunburst: '#cb6625', rodeo: '#963927',
+      moonbeam: '#393063', peppermint: '#af2945', lucky: '#246a49' };
     const upper = eye.upper;
     const lift = 0.022 * bounded(size, 0.55, 1.6);
     const outside = upper.map((p,i) => ({
@@ -387,10 +468,8 @@
 
   function paintMeshMouth(ctx, mouth, style, size, lip) {
     const [outerTop, outerBottom, innerTop] = lip;
-    const bud = style === 'pierrot' || style === 'harlequin';
-    const colors = { classic: '#d02443', pierrot: '#512f42', harlequin: '#a51f4c',
-      rodeo: '#a93527', bubblegum: '#de4685', sunburst: '#cb4925' };
-    const color = colors[style] || colors.classic;
+    const bud = style === 'pierrot' || style === 'harlequin' || style === 'moonbeam';
+    const color = lipColors[style] || lipColors.classic;
     const width = size * (bud ? (style === 'pierrot' ? 0.61 : 0.74) : style === 'rodeo' ? 0.98 : 1.08);
     const height = size * (bud ? 1.50 : style === 'bubblegum' ? 1.36 : 1.20);
     const project = p => ({ x: mouth.x + (p.x - mouth.x) * width, y: mouth.y + (p.y - mouth.y) * height });

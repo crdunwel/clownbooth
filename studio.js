@@ -17,10 +17,6 @@
     ['Mouth center', 'Tap the middle of the lips. Then drag any point to fine-tune the makeup.'],
   ];
   const exampleCrop = { x: 175, y: 230, size: 540 };
-  const styles = {
-    classic: 'The Classic', pierrot: 'Pierrot', rodeo: 'Rodeo',
-    harlequin: 'Harlequin', bubblegum: 'Bubblegum', sunburst: 'Sunburst'
-  };
   const sampleFit = { leftEye: { x: 336, y: 425 }, rightEye: { x: 548, y: 422 }, nose: { x: 421, y: 554 }, mouth: { x: 444, y: 666 } };
   const sample = new Image();
   const sampleName = 'Sample portrait · Buster Keaton';
@@ -56,6 +52,9 @@
   const fitPhoto = el('fit-photo');
   const cardGrid = el('look-cards');
   const styleCards = [...cardGrid.querySelectorAll('[data-look]')];
+  const styles = Object.fromEntries(styleCards.map(card => [
+    card.dataset.look, card.querySelector('.look-name').textContent
+  ]));
   const sizeFeature = el('fit-size-feature');
   const sizeSlider = el('fit-size');
   const viewTools = fitDialog.querySelector('.fit-view-tools');

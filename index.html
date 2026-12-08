@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Clown Booth – Free Clown Makeup Photo Editor</title>
-  <meta name="description" content="Try six clown makeup filters on your photo, from a classic red nose to Harlequin diamonds. Adjust the face paint and save a framed PNG for free, all on your device.">
+  <meta name="description" content="Try nine clown makeup filters on your photo, from a classic red nose to Harlequin diamonds. Adjust the face paint and save a framed PNG for free, all on your device.">
   <link rel="canonical" href="https://clownbooth.com/">
   <link rel="preload" href="assets/classic-print.webp" as="image" type="image/webp" fetchpriority="high">
   <meta name="theme-color" content="#faf7ee">
@@ -12,7 +12,7 @@
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Clown Booth">
   <meta property="og:title" content="Clown Booth – Play the fool.">
-  <meta property="og:description" content="Give a perfectly respectable portrait a red nose, Pierrot tears, or Harlequin diamonds. Try six free clown looks and take home a framed print.">
+  <meta property="og:description" content="Give a perfectly respectable portrait a red nose, Pierrot tears, or Harlequin diamonds. Try nine free clown looks and take home a framed print.">
   <meta property="og:url" content="https://clownbooth.com/">
   <meta property="og:image" content="https://clownbooth.com/assets/social-preview.jpg">
   <meta property="og:image:secure_url" content="https://clownbooth.com/assets/social-preview.jpg">
@@ -22,7 +22,7 @@
   <meta property="og:image:alt" content="Clown Booth with a framed portrait of Buster Keaton in clown makeup">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Clown Booth – Play the fool.">
-  <meta name="twitter:description" content="Try six clown looks on your photo and take home a framed print.">
+  <meta name="twitter:description" content="Try nine clown looks on your photo and take home a framed print.">
   <meta name="twitter:image" content="https://clownbooth.com/assets/social-preview.jpg">
   <meta name="twitter:image:alt" content="Clown Booth with a framed portrait of Buster Keaton in clown makeup">
   <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
@@ -43,7 +43,7 @@
         "@type": "WebApplication", "@id": "https://clownbooth.com/#editor",
         "name": "Clown Booth", "url": "https://clownbooth.com/",
         "isPartOf": {"@id": "https://clownbooth.com/#website"},
-        "description": "An on-device clown photo booth with six makeup looks, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
+        "description": "An on-device clown photo booth with nine makeup looks, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
         "applicationCategory": "MultimediaApplication", "operatingSystem": "Any",
         "browserRequirements": "Requires JavaScript and HTML canvas to edit photos.",
         "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -135,6 +135,9 @@
             <button type="button" class="look" data-look="harlequin" aria-pressed="false"><span class="look-card"><span class="swatch harlequin"><img src="assets/looks/harlequin.svg" width="220" height="160" alt=""></span><span class="look-name">Harlequin</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
             <button type="button" class="look" data-look="bubblegum" aria-pressed="false"><span class="look-card"><span class="swatch bubblegum"><img src="assets/looks/bubblegum.svg" width="220" height="160" alt=""></span><span class="look-name">Bubblegum</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
             <button type="button" class="look" data-look="sunburst" aria-pressed="false"><span class="look-card"><span class="swatch sunburst"><img src="assets/looks/sunburst.svg" width="220" height="160" alt=""></span><span class="look-name">Sunburst</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="moonbeam" aria-pressed="false"><span class="look-card"><span class="swatch moonbeam"><img src="assets/looks/moonbeam.svg" width="220" height="160" alt=""></span><span class="look-name">Moonbeam</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="peppermint" aria-pressed="false"><span class="look-card"><span class="swatch peppermint"><img src="assets/looks/peppermint.svg" width="220" height="160" alt=""></span><span class="look-name">Peppermint</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
+            <button type="button" class="look" data-look="lucky" aria-pressed="false"><span class="look-card"><span class="swatch lucky"><img src="assets/looks/lucky.svg" width="220" height="160" alt=""></span><span class="look-name">Lucky Charm</span><span class="selected-mark"><svg class="ico"><use href="#check"/></svg></span></span></button>
           </div>
         </fieldset>
         <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value">95%</output></div>
@@ -182,6 +185,9 @@
             <option value="harlequin">Harlequin</option>
             <option value="bubblegum">Bubblegum</option>
             <option value="sunburst">Sunburst</option>
+            <option value="moonbeam">Moonbeam</option>
+            <option value="peppermint">Peppermint</option>
+            <option value="lucky">Lucky Charm</option>
           </select>
         </label>
         <button id="camera-shutter" type="button" class="button primary" disabled>

@@ -181,8 +181,98 @@
     shape("M54 73 Q61 69 67 72 Q63 76 54 73 Z", orange, null);
   }
 
+  function moonbeam(shape, dot) {
+    const indigo = "#393063", lilac = "#9482b6", berry = "#914266";
+    // A sleepy moon jester, with a bent nightcap and a collar of pointed petals.
+    shape("M37 72 Q47 73 58 78 Q71 77 80 69 L89 80 L78 81 L76 91 L66 85 L60 96 L52 87 L42 92 L43 82 L32 83 Z", indigo);
+    shape("M44 81 L48 78 M56 87 L59 81 M72 83 L74 77", null, lilac, 1.55);
+    shape("M33 44 Q28 43 27 51 Q23 58 30 61 Q28 69 39 70 L83 66 Q94 66 90 59 Q98 52 89 46 L86 38 Z", indigo);
+    shape("M35 47 Q27 43 28 52 Q29 58 36 59 M83 42 Q93 36 92 45 Q92 53 84 54", paper);
+    shape("M34 42 Q34 24 52 20 Q72 16 84 30 Q94 43 86 62 Q79 78 66 81 Q52 84 41 71 Q32 60 34 42 Z", paper);
+    shape("M49 38 Q37 39 37 49 Q38 59 49 59 Q41 54 42 47 Q42 42 49 38 Z M70 33 Q84 33 84 43 Q85 51 76 55 Q81 48 79 42 Q77 36 70 33 Z", indigo);
+    shape("M39 47 Q39 43 42 41 M81 39 Q83 42 82 45", null, lilac, 1.55);
+    shape("M44 49 Q50 54 55 47 M65 46 Q71 50 77 42", null, ink, 2.45);
+    function star(x, y, size) {
+      shape(`M${x} ${y-size} l${size*.3} ${size*.7} ${size*.7} ${size*.3} ${-size*.7} ${size*.3} ${-size*.3} ${size*.7} ${-size*.3} ${-size*.7} ${-size*.7} ${-size*.3} ${size*.7} ${-size*.3} Z`, gold, ink, 0.8);
+    }
+    star(44, 61, 4.3);
+    star(81, 55.5, 4.1);
+    dot(49, 59, 1.15, 1.15, gold);
+    dot(76, 57.5, 1.15, 1.15, gold);
+    shape("M50 67 Q54 69 59 65 Q61 63 63 65 Q65 62 68 63 Q73 64 77 59 Q75 68 68 72 Q60 77 55 72 Z", berry, ink, 1.25);
+    shape("M54 69 Q64 72 73 65", null, ink, 1.1);
+    dot(59, 54.6, 7.1, 5.8, "#9676a9", ink, -.18);
+    dot(56.5, 52.7, 1.65, 1.0, paper);
+    shape("M26 37 Q29 21 42 16 Q50 6 63 6 Q80 5 89 18 Q97 29 105 24 Q108 31 99 34 Q88 35 78 21 Q80 27 83 29 L71 30 Q50 29 34 43 Z", indigo);
+    shape("M26 39 Q46 23 66 23 Q76 23 82 26 L84 31 Q69 28 57 32 Q40 36 32 45 Z", lilac);
+    shape("M47 17 Q52 15 54 10 Q53 17 60 18 Q51 23 47 17 Z", gold, null);
+    dot(68, 14.5, 1.65, 1.65, gold);
+    star(102, 38, 5.5);
+  }
+
+  function peppermint(shape, dot) {
+    const cherry = "#c92e47", mint = "#4d9185";
+    // A wrapped sweet forms a tilted pillbox over two peppermint cheeks.
+    shape("M37 71 Q29 69 32 61 Q25 58 29 52 Q23 42 32 34 Q40 21 60 25 Q85 21 92 38 Q98 43 92 50 Q97 57 89 63 Q88 73 80 72 Z", cherry);
+    shape("M44 74 Q50 72 61 78 Q73 72 80 73 L88 85 L77 85 Q77 93 70 91 L61 86 Q54 94 47 90 L47 85 L36 87 Z", paper);
+    shape("M42 84 L46 76 L51 77 L46 85 Z M53 90 L61 78 L65 79 L58 89 Z M71 89 L76 77 L80 79 L75 88 Z", cherry, null);
+    shape("M34 48 Q26 44 27 53 Q28 59 35 60 M85 47 Q94 43 93 51 Q92 59 85 58", paper);
+    shape("M34 46 Q34 28 52 23 Q70 20 82 32 Q90 40 88 56 Q87 72 72 81 Q57 87 46 78 Q36 71 34 58 Q33 51 34 46 Z", paper);
+    shape("M35 47 Q37 36 43 35 Q51 33 55 46 Q47 40 40 47 Q37 49 35 47 Z M64 44 Q69 30 77 32 Q83 32 87 42 Q81 40 76 39 Q70 39 64 44 Z", "#ffead6", ink, 1.2);
+    shape("M36 43 Q38 38 40 37 L42 44 L39 47 Z M43 35 Q46 34 48 36 L50 42 L46 42 Z M65 42 L68 36 L71 40 Z M73 33 Q76 31 78 33 L80 40 L76 39 Z M81 34 Q84 37 85 39 L86 42 L83 41 Z", cherry, null);
+    shape("M40 51 Q46 47 53 50 M67 48 Q74 44 81 48", null, ink, 2.2);
+    dot(48, 50.7, 2.1, 2.8, ink);
+    dot(74.5, 48.3, 2.1, 2.8, ink);
+    function sweet(x, y) {
+      dot(x, y, 6.3, 6.3, paper, ink);
+      shape(`M${x} ${y} q-2 -4 -5.4 -2.8 q1.3 -3 4.2 -3.3 q-2 2.7 1.2 6.1 Z m0 0 q3.9 -1.9 2.7 -5.4 q3 1.3 3.4 4.1 q-2.8 -1.9 -6.1 1.3 Z m0 0 q2.2 3.8 5.5 2.4 q-.7 3 -4.1 3.5 q2 -2.8 -1.4 -5.9 Z m0 0 q-3.8 2 -2.5 5.4 q-3 -1.3 -3.6 -4.3 q3.1 1.7 6.1 -1.1 Z`, cherry, null);
+    }
+    sweet(40.5, 59);
+    sweet(81.4, 56.6);
+    dot(61.2, 54.8, 7.7, 6.2, cherry, ink, -.08);
+    dot(58.4, 52.7, 2, 1.1, paper);
+    shape("M45 66 Q50 69 57 66 Q60 64 62 66 Q66 62 70 64 Q76 64 80 60 Q77 72 66 76 Q54 80 45 66 Z", cherry, ink, 1.5);
+    shape("M50 68 Q63 72 76 65 Q70 72 62 73 Q54 73 50 68 Z", paper, null);
+    shape("M23 20 L17 10 L27 14 L31 6 L36 14 L40 10 L43 23 L36 31 L21 31 L26 25 L17 24 Z M66 16 L74 8 L78 13 L87 8 L84 16 L92 18 L81 22 L86 27 L75 27 L67 22 Z", "#93beb1");
+    shape("M22 16 L36 24 M76 20 L83 17", null, mint, 1.5);
+    shape("M35 24 Q36 17 48 13 L59 10 Q66 8 70 14 Q74 20 70 25 L44 34 Q35 34 35 24 Z", paper);
+    shape("M36 22 Q38 17 44 15 L52 31 L45 33 Z M52 12 L58 10 L68 25 L61 27 Z", cherry, null);
+    shape("M31 35 Q49 29 74 18 Q78 18 77 22 Q57 34 34 39 Q30 39 31 35 Z", cherry);
+  }
+
+  function lucky(shape, dot) {
+    const emerald = "#198554", green = "#347454", saffron = "#eab552";
+    shape("M42 75 Q49 71 61 73 Q74 69 79 73 L86 89 L71 87 L62 95 L53 87 L38 89 Z", green);
+    shape("M45 83 L53 77 L61 81 L71 74 L79 80 L72 86 L62 84 L54 88 Z", saffron, ink, 1.4);
+    shape("M30 44 Q24 38 30 34 Q28 27 39 25 Q50 16 68 21 Q79 18 89 29 Q97 29 94 38 Q101 45 93 52 Q95 62 87 65 L33 66 Q24 64 27 56 Q21 49 30 44 Z", "#523a2c");
+    shape("M35 46 Q26 41 26 50 Q26 58 35 58 M85 44 Q95 40 95 47 Q95 55 86 56", paper);
+    shape("M33 43 Q34 30 49 25 Q66 18 79 27 Q88 32 88 47 Q91 63 78 75 Q68 84 56 82 Q40 79 35 66 Q32 58 33 43 Z", paper);
+    function clover(x, y) {
+      shape(`M${x} ${y} c-3 2 -9 1 -9 -3 c-1 -4 4 -6 7 -2 c-4 -7 2 -11 5 -8 c2 1.7 1.5 5 -1 7 c4 -4 9 -3 8 1 c-.6 4 -4.8 5.5 -8.5 4.4 q.3 2 2 3 l-1.4 1 q-2 -2 -2.1 -3.4 Z`, emerald, ink, .9);
+      shape(`M${x} ${y-1} l-3.6 -2.8 m4.5 2.4 l1.2 -5.3`, null, "#a5cb92", .95);
+    }
+    clover(45.6, 45.1);
+    clover(74.3, 41.7);
+    shape("M38 51 Q44 47 52 50 M67 47 Q73 43 81 46", null, ink, 2.3);
+    dot(47, 50.9, 2.15, 2.75, ink);
+    dot(74.9, 47.2, 2.1, 2.72, ink);
+    dot(59.4, 54.8, 7.2, 6, emerald, ink, -.12);
+    dot(57, 52.8, 1.8, 1.0, "#d6e7bb");
+    for (const [x, y, radius] of [[39,59,2.2],[45,57.4,1.65],[42.6,62.1,1.5],[78,54.3,1.7],[84,55.6,2.1],[81.4,59,1.5]]) {
+      dot(x, y, radius, radius, saffron, "#8b642a");
+    }
+    shape("M44 65 Q50 68 55 65 Q59 63 62 66 Q66 61 70 63 Q77 64 82 58 Q80 70 67 75 Q54 82 44 65 Z", "#99465d", ink, 1.4);
+    shape("M49 67 Q63 72 77 63 Q67 73 58 73 Q53 72 49 67 Z", paper, null);
+    shape("M37 31 Q38 23 35 14 Q34 10 40 9 L65 4 Q72 2 72 9 Q72 15 76 22 L77 28 Z", green);
+    shape("M37 23 L74 15 L77 22 L37 30 Z", ink, null);
+    shape("M52 22 L63 20 L64 25 L53 27 Z", saffron, ink, 1);
+    shape("M56 23 L61 22 L61 24 L56 25 Z", ink, null);
+    shape("M24 32 Q49 30 75 20 Q83 16 87 17 Q91 20 82 25 Q62 35 34 38 Q22 39 24 32 Z", green);
+    shape("M32 34 Q53 32 69 26", null, "#9ac29a", 1.2);
+  }
+
   paint(document.querySelector("#brand-face"), 120, 100, classic);
-  for (const [name, draw] of Object.entries({ classic, pierrot, rodeo, harlequin, bubblegum, sunburst })) {
+  for (const [name, draw] of Object.entries({ classic, pierrot, rodeo, harlequin, bubblegum, sunburst, moonbeam, peppermint, lucky })) {
     paint(document.querySelector(`.swatch.${name} canvas`), 120, 100, draw);
   }
 })();

@@ -91,6 +91,9 @@ legend, .control-label label { font-weight: 650; font-size: .92rem; padding: 0; 
 .harlequin { background: #d9cbdc; }
 .bubblegum { background: #efc9d0; }
 .sunburst { background: #f1cd9e; }
+.moonbeam { background: #c8c5df; }
+.peppermint { background: #cce3dc; }
+.lucky { background: #dce1b7; }
 .look-name { display: block; padding: 5px 0; font-size: .82rem; font-weight: 650; }
 .selected-mark { position: absolute; display: none; place-items: center; right: 4px; top: 4px; background: var(--red); color: #fff; border-radius: 50%; width: 15px; height: 15px; }
 .selected-mark .ico { width: 10px; height: 10px; stroke-width: 3; }
