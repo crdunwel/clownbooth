@@ -235,7 +235,12 @@
     const left = Math.round(r.x*scale), top = Math.round(r.y*scale);
     const w = Math.max(1,Math.round((r.x+r.width)*scale)-left);
     const h = Math.max(1,Math.round((r.y+r.height)*scale)-top);
-    const texture = scaledImage(painted,w,h).getContext('2d').getImageData(0,0,w,h).data;
+    // Give transparent photo pixels the paper color visible in the framed print.
+    // GIF transparency is reserved for pixels that stay unchanged between frames.
+    const textureCtx = scaledImage(painted,w,h).getContext('2d');
+    textureCtx.globalCompositeOperation='destination-over';
+    textureCtx.drawImage(frame,0,0,1,1,0,0,w,h);
+    const texture = textureCtx.getImageData(0,0,w,h).data;
     const alpha = scaledImage(mask.canvas,w,h).getContext('2d').getImageData(0,0,w,h).data;
     const depth = scaledImage(depthImage(raw,mask),w,h).getContext('2d').getImageData(0,0,w,h).data;
     const behind = coverBehind(texture,alpha,w,h);
