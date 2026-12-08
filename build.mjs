@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const read = (path, encoding) => readFile(join(root, path), encoding);
 const source = await read('index.html', 'utf8');
 const webFiles = new Map();
+const bodyArtEnabled = /<body\b[^>]*\bdata-body-art="on"/.test(source);
+const bodyArtAssets = new Set(['assets/effects/body-art.js', 'assets/vision/pose_landmarker_lite.task']);
 
 function versioned(path, contents) {
   const hash = createHash('sha256').update(contents).digest('hex').slice(0, 12);
@@ -77,6 +79,7 @@ const embeddedAssets = [], modelNotices = [];
 async function addModelDirectory(dir) {
   for (const entry of (await readdir(join(root, dir), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
     const path = dir + '/' + entry.name;
+    if (!bodyArtEnabled && bodyArtAssets.has(path)) continue;
     if (entry.isDirectory()) { await addModelDirectory(path); continue; }
     let bytes = await read(path);
     if (dir === 'assets/effects' && ['gif-source.js', 'gif-render.js', 'video-source.js', 'body-art.js', 'mp4-export.js'].includes(entry.name)) {

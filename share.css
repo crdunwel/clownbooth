@@ -21,7 +21,7 @@
   stroke-linejoin: round;
 }
 
-#share-dialog { width: 390px; }
+#share-dialog { width: 480px; max-width: calc(100vw - 24px); }
 .share-inner { padding: clamp(16px, 4vw, 24px); }
 .share-heading-row {
   display: flex;
@@ -54,6 +54,9 @@
   border-radius: 5px;
 }
 #share-hint { margin: 13px 0 15px; font-size: .94rem; }
+@media (max-width: 480px) {
+  #share-hint { font: 500 clamp(.78rem, 3.55vw, .94rem)/1.4 "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", var(--sans); }
+}
 .share-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -89,6 +92,9 @@
   border-radius: 4px;
   background: var(--card);
   color: var(--ink);
+}
+@media (max-width: 340px) {
+  #share-hint { margin-inline: -8px; text-align: center; }
 }
 @media (max-width: 360px) {
   .kit-actions { gap: 7px; }

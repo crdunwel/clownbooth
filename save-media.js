@@ -14,6 +14,25 @@
   const status = el('status');
   let current = null;
 
+  const outputNames = {
+    print: 'Portrait.png', sticker: 'Sticker.png', animate: 'Moving Polaroid.gif',
+    gif: 'Animation.gif', video: 'Video.mp4', strip: 'Photo Strip.png'
+  };
+
+  function filename(sourceName, look, kind) {
+    const suffix = ' - Clown Booth - ' + (look ? look + ' ' : '') + outputNames[kind];
+    let stem = String(sourceName || '').normalize('NFC').trim()
+      .replace(/\.(?:jpe?g|jfif|png|webp|gif|avif|bmp|heic|heif|mp4|m4v|mov|webm|mkv|avi|ogv|mpeg|mpg|3gp|3g2)$/i, '')
+      .replace(/[<>:"/\\|?*\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ')
+      .replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '');
+    if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\./i.test(stem)) stem = '_' + stem;
+    // Fit the entire name in a single filesystem component, including emoji.
+    const encoder = new TextEncoder();
+    const budget = 240 - encoder.encode(suffix).length;
+    const {read} = encoder.encodeInto(stem, new Uint8Array(budget));
+    return (stem.slice(0, read).trimEnd() || 'Untitled') + suffix;
+  }
+
   function downloadFile(blob, filename) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -51,11 +70,13 @@
     release();
     let file = null;
     try {
-      const candidate = new File([blob], filename, { type: blob.type });
-      if (typeof navigator.share === 'function' && navigator.canShare?.({ files: [candidate] })) file = candidate;
+      file = new File([blob], filename, { type: blob.type });
     } catch { /* The preview and file download also work without native sharing. */ }
     const url = URL.createObjectURL(file || blob);
-    current = { file, url, trigger, downloading: false };
+    let canShare = false;
+    try { canShare = Boolean(file && navigator.share && navigator.canShare?.({ files: [file] })); }
+    catch { /* Keep the named file available for download. */ }
+    current = { file: canShare ? file : null, url, trigger, downloading: false };
     const isVideo = blob.type.startsWith('video/');
     preview.hidden = isVideo;
     video.hidden = !isVideo;
@@ -66,20 +87,20 @@
     }
     download.href = url;
     download.download = filename;
-    share.hidden = !file;
+    share.hidden = !canShare;
     share.disabled = false;
     status.textContent = '';
     el('title').textContent = ios ? 'Save to Photos' : 'Save to gallery';
     if (isVideo) {
-      el('help').textContent = file
+      el('help').textContent = canShare
         ? (ios ? 'Choose Save Video in the share sheet to add it to Photos.' : 'Choose a gallery app in the share sheet, or download the MP4.')
         : 'Choose Download file to save the MP4.';
     } else if (ios) {
-      el('help').textContent = file
+      el('help').textContent = canShare
         ? 'Choose Save Image in the share sheet, or touch and hold the image to save it.'
         : 'Touch and hold the image, then choose Save to Photos or Save Image.';
     } else {
-      el('help').textContent = file
+      el('help').textContent = canShare
         ? 'Choose Photos or Gallery in the share sheet if offered. You can also touch and hold the image to download it.'
         : 'Touch and hold the image to download it. Look for it in your gallery’s Downloads folder.';
     }
@@ -115,5 +136,5 @@
     }
   });
 
-  window.ClownSave = { mobile, deliver };
+  window.ClownSave = { mobile, deliver, filename };
 })();

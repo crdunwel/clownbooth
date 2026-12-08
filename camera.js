@@ -252,6 +252,11 @@
     s.phase = 'done';
     stopLive(s);
     printStrip(s);
+    const captured = new Date();
+    const localTime = new Date(captured.getTime() - captured.getTimezoneOffset() * 60000)
+      .toISOString().slice(0, 19).replace('T', ' ').replace(/:/g, '-');
+    const shotLooks = new Set(s.shots.map(shot => shot.label));
+    s.filename = window.ClownSave.filename(localTime, shotLooks.size === 1 ? s.shots[0].label : '', 'strip');
     s.shots.length = 0;
     el('live-panel').hidden = true;
     el('result').hidden = false;
@@ -276,7 +281,7 @@
           s.stripBlob = await response.blob();
         }
       }
-      if (active(s)) window.ClownSave.deliver(s.stripBlob, 'clown-booth-photo-strip.png', saveStrip);
+      if (active(s)) window.ClownSave.deliver(s.stripBlob, s.filename, saveStrip);
     } catch {
       if (active(s)) status('Couldn’t save the strip. Try again.');
     } finally {

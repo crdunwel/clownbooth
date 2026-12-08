@@ -539,8 +539,7 @@
           if(active===state && (n===1 || n%4===0)) status.textContent='Preparing the loop… '+Math.round(n*100/total)+'%';
         });
       if(active!==state || !dialog.open) return;
-      const base=String(state.snapshot.name||'clown-booth').replace(/\.[a-z0-9]{1,5}$/i,'').replace(/[\\/:*?"<>|]/g,'-');
-      const filename=base+(state.sticker?'-sticker.png':'-moving.gif');
+      const filename=state.snapshot.filename || window.ClownSave.filename(state.snapshot.name, '', state.kind);
       status.textContent=state.sticker?'Sticker PNG ready.':'Your looping GIF is ready.';
       await window.ClownSave.deliver(state.blob, filename, download);
     } catch(error) {

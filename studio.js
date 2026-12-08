@@ -2,6 +2,8 @@
   'use strict';
 
   const el = id => document.getElementById(id);
+  const bodyArtEnabled = document.body.dataset.bodyArt === 'on';
+  el('paint-layers').hidden = !bodyArtEnabled;
   const photo = el('photo');
   const print = el('print');
   const fonts = getComputedStyle(document.documentElement);
@@ -350,7 +352,7 @@
       manuallyPlaced: false
     }));
     clearGifJob();
-    const bodyOnly = Boolean(bodyPose && !detected);
+    const bodyOnly = bodyArtEnabled && Boolean(bodyPose && !detected);
     current = {source, name, isSample, detected, pickedLook:false, faces, animation,
       bodyPose, bodyReference:source, bodyFrameIndex:animation?.fitFrameIndex || 0,
       useFacePaint:!bodyOnly, useBodyArt:bodyOnly};
@@ -488,7 +490,7 @@
   }
 
   async function findBodyOnlyFit(source, animation, fit, signal) {
-    if (fit.faces?.length) return;
+    if (!bodyArtEnabled || fit.faces?.length) return;
     el('notice').textContent = 'Checking for a body pose…';
     let timer;
     try {
@@ -536,6 +538,7 @@
   // Face paint is ready while the optional pose model loads. A new upload or a
   // manual refit can replace this portrait before the pose finishes.
   async function offerBodyArt(portrait) {
+    if (!bodyArtEnabled) return;
     const id = loadId;
     const signal = opening?.signal;
     const {source, animation, faces} = portrait;
@@ -597,7 +600,7 @@
         animation.fitFrameIndex = fit.fitFrameIndex;
         animation.fitDetected = fit.detected === true;
       }
-      showPhoto(fit.poster || source, fit.anchors, file.name || 'Your portrait', false,
+      showPhoto(fit.poster || source, fit.anchors, file.name || 'Untitled', false,
         fit.detected === true, fit.sizes, fit.faces, animation, fit.bodyPose);
       if (fit.detected && !fit.bodyPose) offerBodyArt(current);
     } catch (error) {
@@ -669,6 +672,7 @@
   }
 
   el('face-paint').addEventListener('change', async event => {
+    if (!bodyArtEnabled) return;
     const enabled = event.currentTarget.checked;
     const id = loadId;
     if (!await portraitReady() || id !== loadId) return;
@@ -680,7 +684,7 @@
   });
 
   el('body-art').addEventListener('change', event => {
-    if (!current?.bodyPose) return;
+    if (!bodyArtEnabled || !current?.bodyPose) return;
     current.useBodyArt = event.currentTarget.checked;
     syncLayers();
     compare(true);
@@ -1029,7 +1033,7 @@
     if (gifJob?.failed) return compare(after);
     if (!gifJob?.blob) return;
     try {
-      window.ClownSave.deliver(gifJob.blob, exportName() + '.gif', el('save'));
+      window.ClownSave.deliver(gifJob.blob, exportName('gif'), el('save'));
     } catch {
       el('save-notice').textContent = 'Couldn’t save that GIF. Please try again.';
     }
@@ -1048,11 +1052,13 @@
     return copy;
   }
 
-  function exportName() {
-    const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
-    if (originalPrint()) return base + '-original';
-    const style = current.useFacePaint && current.faces.length > 1 ? 'group' : current.useBodyArt ? bodyWearer().look : look;
-    return base + '-' + style + (current.useBodyArt ? (current.useFacePaint ? '-face-and-body' : '-body-art') : '');
+  function exportName(kind) {
+    let label = 'Original';
+    if (!originalPrint()) {
+      label = current.useFacePaint && current.faces.length > 1 ? 'Group' : styles[current.useBodyArt ? bodyWearer().look : look];
+      if (current.useBodyArt) label += current.useFacePaint ? ' Face and Body' : ' Body Art';
+    }
+    return window.ClownSave.filename(current.isSample ? 'Buster Keaton' : current.name, label, kind);
   }
 
   async function exportMovie() {
@@ -1062,7 +1068,7 @@
     const {signal} = job;
     const animation = current.animation;
     const id = loadId;
-    const name = exportName() + '.mp4';
+    const name = exportName('video');
     const status = el('export-status');
     try {
       if (!gifJob?.blob) clearGifJob();
@@ -1106,24 +1112,24 @@
     if (kind === 'gif') {
       if (!gifJob?.blob) return;
       downloads.close();
-      try { window.ClownSave.deliver(gifJob.blob, exportName() + '.gif', el('save')); }
+      try { window.ClownSave.deliver(gifJob.blob, exportName('gif'), el('save')); }
       catch { el('save-notice').textContent = 'Couldn’t save that GIF. Try again.'; }
       return;
     }
     downloads.close();
     const id = loadId;
     if (!await portraitReady() || id !== loadId) return;
-    const name = exportName();
+    const filename = exportName(kind);
     draw();
     try {
       if (kind === 'print') {
         const blob = await new Promise(resolve => print.toBlob(resolve, 'image/png'));
         if (!blob) throw new Error('PNG export failed');
         if (id !== loadId || document.querySelector('dialog[open]')) return;
-        window.ClownSave.deliver(blob, name + '.png', el('save'));
+        window.ClownSave.deliver(blob, filename, el('save'));
       } else {
         await window.ClownPrintEffects.open(kind, { source: snapshot(current.source),
-          painted: snapshot(photo), frame: snapshot(print), photoRect: { ...printImageRect }, name });
+          painted: snapshot(photo), frame: snapshot(print), photoRect: { ...printImageRect }, filename });
       }
     } catch {
       el('save-notice').textContent = 'Couldn’t save that image. Please try again.';

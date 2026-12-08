@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Clown Booth – Free Clown Makeup Photo Editor</title>
-  <meta name="description" content="Add face paint, body art, or both to photos, GIFs and short videos. Save a framed print, animated GIF, or MP4 with the original audio. All editing runs on your device.">
+  <meta name="description" content="Add clown makeup to photos, GIFs and short videos. Save a framed print, animated GIF, or MP4 with the original audio. All editing runs on your device.">
   <link rel="canonical" href="https://clownbooth.com/">
   <link rel="preload" href="assets/classic-print.webp" as="image" type="image/webp" fetchpriority="high">
   <meta name="theme-color" content="#faf7ee">
@@ -43,7 +43,7 @@
         "@type": "WebApplication", "@id": "https://clownbooth.com/#editor",
         "name": "Clown Booth", "url": "https://clownbooth.com/",
         "isPartOf": {"@id": "https://clownbooth.com/#website"},
-        "description": "An on-device clown photo booth with nine makeup looks, face tracking, pose-fitted body art, MP4 export with sound, animated GIFs, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
+        "description": "An on-device clown photo booth with nine makeup looks, face tracking, MP4 export with sound, animated GIFs, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
         "applicationCategory": "MultimediaApplication", "operatingSystem": "Any",
         "browserRequirements": "Requires JavaScript and HTML canvas to edit photos.",
         "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -54,6 +54,7 @@
   </script>
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="share.css">
+  <link rel="stylesheet" href="guide.css">
   <link rel="stylesheet" href="camera.css">
   <link rel="stylesheet" href="effects.css">
   <link rel="stylesheet" href="save-media.css">
@@ -70,9 +71,11 @@
   <script defer src="print-effects.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="share.js"></script>
+  <script defer src="guide.js"></script>
 </head>
-<body>
+<body data-body-art="off">
   <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="guide-pointer" viewBox="0 0 28 35"><path fill="#fff9e9" stroke="#292922" stroke-width="2" stroke-linejoin="round" d="m2 2 21 13-9 2.5 4.5 11-5.5 2.3-4.5-10.6L2.5 27Z"/></symbol>
     <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
     <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
     <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.5 2.5 0 1 1 4.1 2c-1.3.9-1.7 1.3-1.7 2.6m0 3h.01"/></symbol>
@@ -126,7 +129,7 @@
       </section>
       <section class="kit panel" aria-labelledby="kit-title">
         <div class="kit-title"><h2 id="kit-title">Makeup kit</h2><svg class="ico"><use href="#kit"/></svg></div>
-        <div class="paint-layers" role="group" aria-label="Paint layers">
+        <div class="paint-layers" id="paint-layers" role="group" aria-label="Paint layers" hidden>
           <label><input id="face-paint" type="checkbox" data-editor-control disabled checked> Face paint</label>
           <label id="body-art-control" hidden><input id="body-art" type="checkbox" data-editor-control disabled> Body art<span id="body-person" hidden></span></label>
         </div>
@@ -271,7 +274,53 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a photo, GIF, or video up to 15 seconds long and pick a look. For videos, use an MP4, MOV, or WebM that plays in your browser. Save your edited video as an MP4 with its sound or as a silent GIF. When a torso is visible, you can switch on body art. Use the two checkboxes to wear either kind of paint or both.</p><p>Drag a dot to move the paint, or select a feature and adjust its size. Pinch to zoom. In a group shot, tap a face to edit it. Open <strong>Tools</strong> to place the points by hand or adjust rotation.</p><p>Choose <strong>Done</strong> to keep the fit. For still photos, download a print, sticker, or moving Polaroid. Open <strong>Live booth</strong> for a three-shot strip.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <div class="tour">
+      <div class="tour-heading"><h2 id="guide-title">How it works</h2><button type="button" id="help-close" aria-label="Close walkthrough">×</button></div>
+      <div class="tour-tabs" role="tablist" aria-label="Walkthrough steps">
+        <button type="button" role="tab" id="guide-upload-tab" aria-controls="guide-upload" aria-selected="true">Upload</button>
+        <button type="button" role="tab" id="guide-look-tab" aria-controls="guide-look" aria-selected="false" tabindex="-1">Style</button>
+        <button type="button" role="tab" id="guide-fit-tab" aria-controls="guide-fit" aria-selected="false" tabindex="-1">Adjust</button>
+        <button type="button" role="tab" id="guide-save-tab" aria-controls="guide-save" aria-selected="false" tabindex="-1">Save</button>
+      </div>
+      <div role="tabpanel" id="guide-upload" aria-labelledby="guide-upload-tab" tabindex="0">
+        <div class="tour-scene tour-upload" aria-hidden="true">
+          <div class="tour-drop"><svg class="ico"><use href="#upload"/></svg><img class="tour-file" data-art="portrait" alt=""></div>
+          <span class="tour-received"><svg class="ico"><use href="#check"/></svg></span>
+        </div>
+        <h3>Bring a face.</h3><p>Choose a photo or GIF, or a video up to 15 seconds.</p>
+      </div>
+      <div role="tabpanel" id="guide-look" aria-labelledby="guide-look-tab" tabindex="0" hidden>
+        <div class="tour-scene tour-look" aria-hidden="true">
+          <div class="tour-picture"><div class="tour-crop"><img data-art="portrait" alt=""><img class="tour-painted tour-reveal" data-art="print" alt=""></div></div>
+          <div class="tour-swatches">
+            <div class="tour-swatch"><img data-art="pierrot" alt=""></div>
+            <div class="tour-swatch tour-picked"><img data-art="classic" alt=""><span><svg class="ico"><use href="#check"/></svg></span></div>
+            <svg class="tour-cursor tour-pick-cursor"><use href="#guide-pointer"/></svg>
+          </div>
+        </div>
+        <h3>Pick your paint.</h3><p>Tap a look to see it on your face.</p>
+      </div>
+      <div role="tabpanel" id="guide-fit" aria-labelledby="guide-fit-tab" tabindex="0" hidden>
+        <div class="tour-scene tour-fit" aria-hidden="true">
+          <div class="tour-picture"><div class="tour-crop">
+            <img class="tour-painted" data-art="print" alt=""><img class="tour-nose-patch" data-art="portrait" alt="">
+            <i class="tour-point left"></i><i class="tour-point right"></i><i class="tour-point mouth"></i>
+            <div class="tour-moving-nose"><i class="tour-point"></i><svg class="tour-cursor"><use href="#guide-pointer"/></svg></div>
+          </div></div>
+        </div>
+        <h3>Drag a dot to fit.</h3><p>Pinch to zoom in. Move the eyes, nose, or mouth, then tap Done.</p>
+      </div>
+      <div role="tabpanel" id="guide-save" aria-labelledby="guide-save-tab" tabindex="0" hidden>
+        <div class="tour-scene tour-save" aria-hidden="true">
+          <div class="tour-printer"><div class="tour-slot"></div><div class="tour-delivery"><img data-art="print" alt=""></div></div>
+          <div class="tour-formats"><span>PNG</span><span>GIF</span><span>MP4</span></div>
+        </div>
+        <h3>Take it home.</h3><p>Save your print, GIF, or video. Use Share to send a link to the booth.</p>
+      </div>
+      <div class="tour-footer"><button class="button primary" id="guide-next" type="button">Next →</button></div>
+    </div>
+  </dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span>
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>
