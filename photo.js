@@ -141,12 +141,12 @@
     return bestPoint;
   }
 
-  async function fit(canvas) {
+  function approximateFit(canvas) {
     const { width, height } = canvas;
     const size = Math.min(width, height);
     const fallback = {
       anchors: template(width * 0.5, height * 0.41, size * 0.27),
-      estimated: false,
+      estimated: false, detected: false,
     };
     if (size < 24) return fallback;
     const scale = Math.min(1, 200 / Math.max(width, height));
@@ -189,7 +189,42 @@
       anchor.x *= width / sample.width;
       anchor.y *= height / sample.height;
     }
-    return { anchors, estimated: true };
+    return { anchors, estimated: true, detected: false };
+  }
+
+  let detectorLoading;
+  function loadDetector() {
+    if (window.ClownLandmarks) return Promise.resolve(window.ClownLandmarks);
+    if (!detectorLoading) {
+      detectorLoading = new Promise(resolve => {
+        const script = document.createElement('script');
+        const finish = () => {
+          clearTimeout(timer);
+          script.onload = script.onerror = null;
+          script.remove();
+          resolve(window.ClownLandmarks || null);
+        };
+        // A slow or unavailable asset should still leave a usable placement guide.
+        const timer = setTimeout(finish, 10000);
+        script.onload = script.onerror = finish;
+        script.src = document.querySelector('meta[name="landmark-detector"]').content;
+        document.head.append(script);
+      }).finally(() => { detectorLoading = null; });
+    }
+    return detectorLoading;
+  }
+
+  async function fit(canvas) {
+    if (Math.min(canvas.width, canvas.height) >= 24) {
+      try {
+        const detector = await loadDetector();
+        const face = await detector?.detect(canvas);
+        if (face) return { anchors: face.anchors, estimated: true, detected: true };
+      } catch {
+        // The original contrast-based estimate also works without the detector.
+      }
+    }
+    return approximateFit(canvas);
   }
 
   window.ClownPhoto = { load, fit };

@@ -1,6 +1,6 @@
 # Clown Booth
 
-Turn a portrait into a clown in your browser. Choose a look to open the placement guide. Zoom in to mark the eyes, nose, and mouth, then drag the points or rotate the makeup. You can switch looks with the same placement and download the framed print as a PNG. Uploaded photos stay on your device.
+Turn a portrait into a clown in your browser. Upload a photo and the booth looks for the eyes, nose, and mouth. Choose a look to review the suggested placement. Drag any point, zoom in, or rotate the makeup. In group shots, the booth favors the largest face it finds. If it misses, a four-tap guide lets you place the makeup yourself. You can switch looks with the same placement and download the framed print as a PNG. Uploaded photos stay on your device.
 
 [Open Clown Booth](https://clownbooth.com/)
 
@@ -18,7 +18,7 @@ The build creates two editions.
 - `dist/` contains the static website. It includes the first-paint preview, separately cached sample portrait, and content-versioned JavaScript, CSS, and illustrations. Serve it with `python3 -m http.server 8000 --directory dist` and open [localhost:8000](http://localhost:8000).
 - `offline/clown-booth.html` is the portable editor. Open it directly from disk to use the sample, edit a local photo, and export a framed PNG without an internet connection.
 
-The build uses esbuild for minification. The browser runs the editor without package dependencies, a backend, or an AI service. To develop against the source, serve the repository with `python3 -m http.server 8000`.
+The build uses esbuild for minification. The website loads its bundled BlazeFace detector on the first photo upload. It runs entirely in the browser, including in the offline edition. The model and runtime ship with their [third-party notices](assets/detector/THIRD-PARTY.txt). To develop against the source, serve the repository with `python3 -m http.server 8000`.
 
 ## Deploy
 

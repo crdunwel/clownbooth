@@ -40,50 +40,55 @@ function putBundle(html, tags, replacement) {
   return html;
 }
 
-const imageTypes = {
+const resourceTypes = {
   '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png',
-  '.jpg': 'image/jpeg', '.ico': 'image/x-icon',
+  '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.js': 'text/javascript',
 };
 
 // Only rewrite actual page resources. Sharing links, JSON-LD, canonical URLs
 // and social image metadata retain their public addresses in both editions.
-function mapImages(html, rewrite) {
+function mapResources(html, rewrite) {
   return html.replace(/<(?:img|link|meta)\b[^>]*>/gi, tag => {
     const ref = tag.match(/\s(?:src|href|content)="([^"]+)"/);
-    if (!ref || !imageTypes[extname(ref[1])] || /^(?:[a-z]+:|\/|#)/i.test(ref[1])) return tag;
-    if (tag.startsWith('<meta') && !tag.includes('name="sample-portrait"')) return tag;
+    if (!ref || !resourceTypes[extname(ref[1])] || /^(?:[a-z]+:|\/|#)/i.test(ref[1])) return tag;
+    if (tag.startsWith('<meta') && !/name="(?:sample-portrait|landmark-detector)"/.test(tag)) return tag;
     return tag.replace(ref[1], () => rewrite(ref[1]));
   });
 }
 
 const socialImage = 'assets/social-preview.jpg';
 const paths = new Set();
-mapImages(source, path => { paths.add(path); return path; });
-const images = new Map(await Promise.all([...paths].map(async path => {
+mapResources(source, path => { paths.add(path); return path; });
+const resources = new Map(await Promise.all([...paths].map(async path => {
   const bytes = await read(path);
   // Icons and the shared link card have public addresses outside the editor.
   const url = path.startsWith('assets/') && path !== socialImage ? versioned(path, bytes) : path;
   webFiles.set(url, bytes);
-  return [path, { url, data: 'data:' + imageTypes[extname(path)] + ';base64,' + bytes.toString('base64') }];
+  return [path, { url, data: 'data:' + resourceTypes[extname(path)] + ';base64,' + bytes.toString('base64') }];
 })));
 
-let web = mapImages(source, path => images.get(path).url);
+let web = mapResources(source, path => resources.get(path).url);
 web = putBundle(web, styleTags, '<link rel="stylesheet" href="' + cssPath + '">');
 web = putBundle(web, scriptTags, '<script defer src="' + jsPath + '"></script>');
 webFiles.set('index.html', web);
 
 const icons = (await readdir(root)).filter(name => /^(?:favicon|apple-touch-icon)[\w-]*\.(?:ico|png|svg)$/.test(name));
-const publicPaths = ['robots.txt', 'sitemap.xml', socialImage, 'assets/credits.txt', ...icons];
+const detectorNotice = 'assets/detector/THIRD-PARTY.txt';
+const publicPaths = ['robots.txt', 'sitemap.xml', socialImage, 'assets/credits.txt', detectorNotice, ...icons];
 await Promise.all(publicPaths.filter(path => !webFiles.has(path)).map(async path => webFiles.set(path, await read(path))));
 
 // Inline all runtime resources in the portable edition. Preloads are useful
 // over HTTP but would duplicate the embedded image data inside this file.
 let offline = source.replace(/<link\b(?=[^>]*\brel="preload")[^>]*>/gi, '');
-offline = mapImages(offline, path => images.get(path).data);
+offline = mapResources(offline, path => resources.get(path).data);
 offline = putBundle(offline, styleTags, '<style>' + css + '</style>');
 offline = putBundle(offline, scriptTags, '');
 offline = offline.replace('</body>', () => '<script>' + js + '</script>\n</body>');
 offline = offline.replace('</html>', () => '<!-- Sample photograph credits\n' + webFiles.get('assets/credits.txt').toString() + '\n-->\n</html>');
+
+// Make the detector's redistribution notices available with the offline copy.
+const notices = webFiles.get(detectorNotice).toString().replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+offline = offline.replace('</body>', () => '<template id="detector-notices"><pre>' + notices + '</pre></template>\n</body>');
 
 const dist = join(root, 'dist');
 await rm(dist, { recursive: true, force: true });

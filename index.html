@@ -30,6 +30,7 @@
   <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180">
   <meta name="sample-portrait" content="assets/portrait.webp">
+  <meta name="landmark-detector" content="assets/detector/landmarks.js">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -85,7 +86,8 @@
       <div><h1 id="title">Play the <em>fool.</em></h1>
       <p>Turn a perfectly respectable portrait into a clown with six free makeup filters.</p></div>
       <div class="upload-group">
-        <button type="button" class="button primary" id="upload-photo" data-editor-control disabled><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
+        <button type="button" class="button primary" id="upload-photo" aria-describedby="notice" data-editor-control disabled><svg class="ico"><use href="#upload"/></svg>Upload photo</button>
+        <span class="notice" id="notice" role="status" aria-atomic="true"></span>
         <span id="file-types">JPG, PNG or WebP</span>
         <a id="choose-next" href="#look-cards" hidden>Photo ready · Choose a look</a>
         <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
@@ -138,7 +140,7 @@
         </div>
       </section>
     </div>
-    <p class="notice" id="notice" role="status" aria-live="polite"></p>
+    <p class="notice" id="save-notice" role="status" aria-live="polite"></p>
     <footer><span><svg class="ico" aria-hidden="true"><use href="#lock"/></svg>Your photo stays on your device.</span></footer>
   </main>
   <dialog id="share-dialog" aria-labelledby="share-heading" aria-describedby="share-hint">
@@ -167,7 +169,7 @@
       <input id="share-url" type="url" value="https://clownbooth.com/" aria-label="Clown Booth website link" readonly hidden>
     </div>
   </dialog>
-  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Start with the sample or upload a portrait. Pick a look to open the placement guide. You can change looks or paint intensity later and keep the same fit.</p><p>Open <strong>Adjust placement</strong> to mark the eyes, nose, and mouth, or choose <strong>Skip to drag &amp; rotate</strong> to use the current points.</p><p>On the final screen, drag a point to move it, or focus it and nudge it with the arrow keys. Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
+  <dialog id="guide"><div class="guide-inner"><h2>How it works</h2><p>Upload a portrait and the booth looks for both eyes, the nose, and the mouth on your device. In group shots, it favors the largest face it finds. Pick a look to check the suggested fit. If the booth needs a hand, the guide shows you where to tap.</p><p>Open <strong>Adjust placement</strong> any time. Drag a point to move it, or focus it and nudge it with the arrow keys. Choose <strong>Place points again</strong> to mark all four by hand.</p><p>Tap elsewhere on the portrait to turn the makeup clockwise, or use <strong>Rotate left</strong> and <strong>Rotate right</strong>. Each tap turns the paint 5° around the nose.</p><p>Choose <strong>Done</strong> to keep the fit. You can change looks or paint intensity and use the same placement, then download your portrait as a PNG.</p><button type="button" class="button primary" id="help-close">Got it</button></div></dialog>
   <dialog id="fitting" aria-labelledby="fit-title"><div class="fit-inner">
     <div class="fit-heading"><h2 id="fit-title" tabindex="-1">Adjust placement</h2><span id="fit-count">Step 1 of 4</span></div>
     <p id="drag-instructions" hidden>Drag a point to move it. Click or tap elsewhere on the photo to rotate right.<span class="keyboard-tip"> Use the arrow keys to nudge a focused point.</span></p>

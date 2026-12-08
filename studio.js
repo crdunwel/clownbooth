@@ -142,8 +142,8 @@
     queueDraw();
   }
 
-  function setPortrait(source, anchors, name, isSample) {
-    current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, manuallyPlaced: false };
+  function setPortrait(source, anchors, name, isSample, detected = false) {
+    current = { source, anchors, guideAnchors: anchors, rotation: 0, name, isSample, detected, manuallyPlaced: false };
     photo.width = source.naturalWidth || source.width;
     photo.height = source.naturalHeight || source.height;
   }
@@ -164,48 +164,68 @@
     }
   }
 
-  function showPhoto(source, anchors, name, isSample, tip) {
+  function showPhoto(source, anchors, name, isSample, detected = false) {
     if (fitDialog.open) {
       placementTrigger = null;
       fitDialog.close();
     }
-    setPortrait(source, anchors, name, isSample);
+    setPortrait(source, anchors, name, isSample, detected);
     displayLook(false);
-    el('look-intro').textContent = 'Pick a look to open the placement guide.';
+    el('look-intro').textContent = isSample ? 'Pick a look to open the placement guide.' :
+      (detected ? 'Pick a look to check the suggested placement.' : 'Pick a look, then mark the eyes, nose, and mouth.');
     el('place').classList.remove('fit-suggested');
     el('filename').textContent = name;
     el('filename').title = name;
     el('restore').hidden = isSample;
     el('drop-hint').hidden = !isSample;
-    el('placement-tip').textContent = tip;
+    el('placement-tip').textContent = isSample ? 'Move the points or rotate the makeup.' :
+      (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
+        'The booth couldn’t locate all four features. Use the guide to mark them.');
     el('notice').textContent = '';
+    el('save-notice').textContent = '';
     compare(true);
+  }
+
+  function setLoading(busy) {
+    el('preview').setAttribute('aria-busy', String(busy));
+    el('notice').toggleAttribute('data-loading', busy);
+    for (const control of document.querySelectorAll('.workspace [data-editor-control]')) control.disabled = busy;
   }
 
   async function useSample() {
     const id = ++loadId;
+    setLoading(true);
+    el('notice').textContent = 'Opening the sample…';
     try {
       await loadSample();
       if (id !== loadId) return;
-      showPhoto(sample, sampleFit, sampleName, true, 'Move the points or rotate the makeup.');
+      showPhoto(sample, sampleFit, sampleName, true);
     } catch {
       if (id === loadId) el('notice').textContent = 'Upload a portrait to start painting.';
+    } finally {
+      if (id === loadId) setLoading(false);
     }
   }
 
   async function upload(file) {
     if (!file) return;
     const id = ++loadId;
+    setLoading(true);
     el('notice').textContent = 'Opening your photo…';
     try {
       const source = await window.ClownPhoto.load(file);
       if (id !== loadId) return;
-      const { anchors, estimated } = await window.ClownPhoto.fit(source);
+      el('notice').textContent = 'Finding eyes, nose, and mouth…';
+      // Give the progress message a frame before cached detection starts CPU work.
+      await new Promise(resolve => setTimeout(resolve, 20));
       if (id !== loadId) return;
-      const tip = estimated ? 'Placement estimated. Fine-tune it here.' : 'Paint is centered. Mark the face for a closer fit.';
-      showPhoto(source, anchors, file.name || 'Your portrait', false, tip);
+      const { anchors, detected } = await window.ClownPhoto.fit(source);
+      if (id !== loadId) return;
+      showPhoto(source, anchors, file.name || 'Your portrait', false, detected === true);
     } catch (error) {
       if (id === loadId) el('notice').textContent = error.message || 'Couldn’t open that photo. Try a JPG, PNG, or WebP.';
+    } finally {
+      if (id === loadId) setLoading(false);
     }
   }
 
@@ -316,7 +336,8 @@
     const name = featureNames[index];
     el('fit-target-label').textContent = 'Your photo · tap ' + ['the left pupil', 'the right pupil', 'the nose tip', 'the mouth center'][index];
     el('fit-feature').textContent = title;
-    el('fit-prompt').textContent = hint;
+    const needsHelp = !index && !current.isSample && !current.detected && !current.manuallyPlaced;
+    el('fit-prompt').textContent = needsHelp ? 'The booth couldn’t locate all four features. ' + hint : hint;
     el('fit-count').textContent = 'Step ' + (index + 1) + ' of ' + fitSteps.length;
     Array.from(el('fit-progress').children).forEach((bar, i) => {
       bar.classList.toggle('done', i < index);
@@ -395,7 +416,6 @@
     for (const id of ['drag-instructions', 'fit-handles', 'fit-replace', 'fit-apply', 'fit-rotation']) {
       el(id).hidden = !refining;
     }
-    el('fit-title').textContent = refining ? 'Fine-tune placement' : 'Adjust placement';
     el('fit-target-label').textContent = refining ? 'Live preview' : 'Your photo';
     surface.setAttribute('role', refining ? 'group' : 'button');
     surface.tabIndex = refining ? -1 : 0;
@@ -418,10 +438,11 @@
   el('rotate-right').addEventListener('click', () => setRotation(draftRotation + 5));
   el('rotate-reset').addEventListener('click', () => setRotation(0));
 
-  function startRefining(anchors, degrees = 0) {
+  function startRefining(anchors, degrees = 0, suggested = false) {
     draftAnchors = { ...anchors };
-    el('fit-cancel').textContent = 'Cancel';
     setRefining(true);
+    el('fit-title').textContent = suggested ? 'Check suggested placement' : 'Fine-tune placement';
+    el('fit-cancel').textContent = suggested ? 'Cancel edits' : 'Cancel';
     el('fit-surface').setAttribute('aria-label', 'Makeup placement points');
     setRotation(degrees);
     el('fit-title').focus({ preventScroll: true });
@@ -432,6 +453,7 @@
     draftRotation = 0;
     handles.hide();
     setRefining(false);
+    el('fit-title').textContent = 'Adjust placement';
     renderPortrait(fitPhoto, null);
     const example = el('fit-example-art');
     loadSample().then(() => {
@@ -458,7 +480,7 @@
     fitView.reset();
     el('fit-surface').style.setProperty('--fit-aspect', fitPhoto.width / fitPhoto.height);
     fitDialog.showModal();
-    if (current.manuallyPlaced) startRefining(current.anchors, current.rotation);
+    if (current.manuallyPlaced || current.detected) startRefining(current.anchors, current.rotation, !current.manuallyPlaced);
     else startGuide(keyboard);
   }
   el('place').addEventListener('click', async event => {
@@ -501,7 +523,7 @@
     updateFit();
     el('fit-surface').focus({ preventScroll: true });
   });
-  el('fit-use-current').addEventListener('click', () => startRefining(current.anchors, current.rotation));
+  el('fit-use-current').addEventListener('click', () => startRefining(current.anchors, current.rotation, current.detected && !current.manuallyPlaced));
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-apply').addEventListener('click', () => {
     if (!draftAnchors) return;
@@ -537,7 +559,7 @@
     if (!await portraitReady()) return;
     const base = current.isSample ? 'buster-keaton' : current.name.replace(/\.[^.]+$/, '');
     const filename = base + '-' + (after ? look : 'original') + '.png';
-    const failed = () => { el('notice').textContent = 'Couldn’t save this portrait. Try opening a photo again.'; };
+    const failed = () => { el('save-notice').textContent = 'Couldn’t save this portrait. Try opening a photo again.'; };
     draw();
     try {
       print.toBlob(blob => {

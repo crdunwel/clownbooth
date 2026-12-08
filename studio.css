@@ -117,6 +117,9 @@ legend, .control-label label { font-weight: 650; font-size: .92rem; padding: 0; 
 .download:hover { background: #414137; }
 .notice { margin-top: 12px; font-size: .91rem; color: #764028; }
 .notice:empty { display: none; }
+.upload-group .notice { max-width: 32ch; margin: 0; line-height: 1.35; }
+#notice:empty { position: absolute; display: block; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#notice:not(:empty) ~ #file-types, #notice[data-loading] ~ #choose-next { display: none; }
 footer { display: flex; justify-content: center; padding: 20px 0 27px; }
 footer span { display: inline-flex; align-items: center; gap: 6px; color: #6c6b5e; font-size: .8rem; }
 footer .ico { width: 14px; height: 14px; }
@@ -372,7 +375,7 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   .help-button { font-size: .81rem; }
   .intro { padding: 25px 0 19px; flex-wrap: wrap; gap: 16px; }
   .intro p { margin-top: 7px; font-size: 1rem; }
-  .upload-group { display: flex; align-items: center; gap: 11px; padding: 0; }
+  .upload-group { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 11px; padding: 0; }
   .primary { padding: 10px 15px; font-size: .91rem; }
   .workspace { grid-template-columns: 1fr; gap: 14px; }
   .preview-head { padding: 8px 13px; min-height: 45px; }

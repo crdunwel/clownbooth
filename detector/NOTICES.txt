@@ -1,0 +1,27 @@
+Clown Booth face detector — third-party software and model notices
+
+BlazeFace TFJS model, default version 1. Publisher: TensorFlow / Google.
+License: Apache License 2.0. The original model graph and floating-point
+weights are packaged for local use without training or weight changes.
+Publisher's exact release and model license:
+https://www.kaggle.com/models/tensorflow/blazeface/tfJs/default/1
+
+BlazeFace adapter @tensorflow-models/blazeface 0.1.0:
+Copyright 2019 Google LLC. Apache License 2.0.
+https://github.com/tensorflow/tfjs-models/tree/master/blazeface
+
+TensorFlow.js @tensorflow/tfjs-core, @tensorflow/tfjs-converter and
+@tensorflow/tfjs-backend-cpu 4.22.0. Copyright Google LLC and the
+TensorFlow Authors. Apache License 2.0.
+https://github.com/tensorflow/tfjs
+
+long.js 4.0.0 by Daniel Wirtz and contributors. Apache License 2.0.
+https://github.com/dcodeIO/long.js
+
+seedrandom 3.0.5 by David Bau and contributors, including the Alea
+generator by Johannes Baagøe. MIT license.
+https://github.com/davidbau/seedrandom
+
+Clown Booth adds local image preprocessing, candidate selection, a
+landmark adapter and a self-contained minified browser package. The
+applicable license texts and retained upstream notices follow.
