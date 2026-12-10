@@ -98,7 +98,7 @@
     }
     rg/=coarse.size; rb/=coarse.size;
     const factor=source ? Math.max(1, Math.min(1/scale, 2, 160/Math.max(hit.width,hit.height))) : 1;
-    const margin=Math.ceil(Math.min(hit.width,hit.height)*.25);
+    const margin=Math.ceil(Math.min(hit.width,hit.height)*.7);
     const x=Math.floor(Math.max(0,hit.l-margin)*factor), y=Math.floor(Math.max(0,hit.t-margin)*factor);
     const w=Math.ceil(Math.min(stride,hit.l+hit.width+margin)*factor)-x;
     const h=Math.ceil(Math.min(frame.height,hit.t+hit.height+margin)*factor)-y;
@@ -114,7 +114,7 @@
 
     const state=new Uint8Array(w*h), queue=new Int32Array(w*h);
     let count=0;
-    const minTone=hit.tone*.73, maxTone=hit.tone*1.48+4;
+    const minTone=hit.tone*.73, maxTone=hit.tone*1.62+6;
     const rgTolerance=Math.max(21,rg*.65), rbTolerance=Math.max(23,rb*.7);
     for (let v=0;v<h;v++) for (let u=0;u<w;u++) {
       const k=v*w+u, i=4*(offset+v*pitch+u), r=data[i], g=data[i+1], b=data[i+2];
@@ -130,7 +130,6 @@
     }
     // Bound the distance from verified pigment even if a similarly colored
     // hand or background meets the mouth at a broken outline.
-    const seeds=count;
     let read=0;
     for (let step=0;step<Math.ceil(margin*factor) && read<count;step++) {
       const end=count;
@@ -142,16 +141,22 @@
         if (k+w<state.length) visit(k+w);
       }
     }
-    // Keep a clean original contour when the native crop adds little coverage.
+    // Stay on one sampling grid across frames. Fall back only when the native
+    // crop has too little support to reproduce the measured pigment.
     const originalArea=coarse.size*factor*factor;
-    if (count<originalArea*.85 || count-seeds<originalArea*.10) return {pixels:coarse,width:stride,scale,x:0,y:0};
+    if (count<originalArea*.72) return {pixels:coarse,width:stride,scale,x:0,y:0};
     return {pixels:queue.subarray(0,count),width:w,scale:scale*factor,x,y};
+  }
+
+  function surfaceCenter(surface) {
+    let x=0, y=0, count=0;
+    for (const p of surface.pixels) { x+=p%surface.width; y+=Math.floor(p/surface.width); count++; }
+    return {x:(surface.x+x/count+.5)/surface.scale,y:(surface.y+y/count+.5)/surface.scale};
   }
 
   // Trace the actual pigment boundaries (including holes). Connected runs
   // of straight pixel edges need only their endpoints in the cached fit.
-  function contours(hit, frame, anchors) {
-    const surface=lipSurface(hit,frame);
+  function contours(surface, anchors) {
     const w=surface.width,stride=w+1;
     const cells=new Set(surface.pixels), edges=new Map();
     function edge(a,b) {
@@ -264,18 +269,22 @@
         }
         const lift=Math.max(0,Math.min(d*.22,d*.14-lipClearance));
         nose.x+=uy*lift; nose.y-=ux*lift;
-        const anchors={...a,leftEye,rightEye,nose,mouth};
-        faces[best]={...face,anchors,inkLips:contours(hit,frame,anchors),
+        // Weakly colored areas can swap which lip lobe provides the most seed
+        // pixels. The complete traced surface is the stable adjustment origin.
+        const surface=lipSurface(hit,frame);
+        const anchors={...a,leftEye,rightEye,nose,mouth:surfaceCenter(surface)};
+        faces[best]={...face,anchors,inkLips:contours(surface,anchors),
           inkEyes:pupils.map(p=>p && ({rx:Math.min(.37,p.rx/d),ry:Math.min(.29,p.ry/d)}))};
         used.add(best);
       } else if (!contained && hit.muzzle && faces.length<8) {
         const span=hit.width/sc;
         // Four editable reference points define orientation even when only
         // the lips are exposed. Visibility flags keep the other guides bare.
-        const cx=mouth.x+.47*hit.intoHead*span,cy=mouth.y-1.15*span;
+        const surface=lipSurface(hit,frame), center=surfaceCenter(surface);
+        const cx=center.x+.47*hit.intoHead*span,cy=center.y-1.15*span;
         const anchors={leftEye:{x:cx-span/2,y:cy},rightEye:{x:cx+span/2,y:cy},
-          nose:{x:mouth.x,y:mouth.y-.60*span},mouth};
-        faces.push({anchors,inferred:true,profile:true,profileSpan:span,inkLips:contours(hit,frame,anchors),
+          nose:{x:center.x,y:center.y-.60*span},mouth:center};
+        faces.push({anchors,inferred:true,profile:true,profileSpan:span,inkLips:contours(surface,anchors),
           leftEyeOpacity:0,rightEyeOpacity:0,noseOpacity:0,mouthOpacity:1});
       }
     }

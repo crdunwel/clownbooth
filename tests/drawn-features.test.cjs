@@ -121,3 +121,29 @@ test('low-chroma flecks in a measured lip receive paint while the ink crease and
   assert.ok(face.inkLips);
   checkPigment(face,sample);
 });
+
+test('a change in lip shading preserves the mouth guide, crease and foreground straw', () => {
+  for (const mirror of [false,true]) for (const turn of [-.18,.2]) {
+    const guides=[];
+    for (const side of [1,-1]) {
+      const sample=scene({kind:'portrait',turn,mirror,lip:[106,68,63]});
+      const {width,image,gray}=sample.frame;
+      // The animated light alternates sides. Ink, anatomy and straw stay put.
+      for (const i of sample.pigment) {
+        const x=i%width;
+        if ((x-86)*side>6 && x%3!==0) {
+          image.data.set([80,65,61],4*i);
+          gray[i]=69;
+        }
+      }
+      const p=sample.sourcePoint;
+      const [face]=fit(sample.frame,[{anchors:{
+        leftEye:p(-16,-35),rightEye:p(19,-25),nose:p(4,-11),mouth:p(1,2)
+      }}]);
+      assert.ok(face.inkLips);
+      checkPigment(face,sample);
+      guides.push(face.anchors.mouth);
+    }
+    assert.ok(Math.hypot(guides[0].x-guides[1].x,guides[0].y-guides[1].y)<1);
+  }
+});

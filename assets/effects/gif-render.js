@@ -260,6 +260,49 @@
       rightEyeOpacity:+(i===1),noseOpacity:0,mouthOpacity:0};
   }
 
+  function lipAxes(rings, previous, current) {
+    if (!rings) return;
+    const dx=current.rightEye.x-current.leftEye.x, dy=current.rightEye.y-current.leftEye.y;
+    const ox=previous.rightEye.x-previous.leftEye.x, oy=previous.rightEye.y-previous.leftEye.y;
+    const length2=dx*dx+dy*dy;
+    if (length2<1) return;
+    const scale=(dx*ox+dy*oy)/length2, roll=(dx*oy-dy*ox)/length2;
+    return rings.map(ring=>ring.map(p=>({x:p.x*scale-p.y*roll, y:p.x*roll+p.y*scale})));
+  }
+
+  // A sparse entrant can see the mouth before the colored island can be
+  // traced. Borrow its next measured outline only if independent pieces of
+  // both lips still translate together in the current, already matched shot.
+  function enteringLipOutline(reading,seed,fit,before,after,w,h,sx,sy) {
+    const partialEntry=reading.entranceFrame!=null;
+    if (!seed.inkLips || reading.inkLips || reading.data || !reading.visible ||
+        (!partialEntry && (reading.profile || reading.mouthOpacity===0))) return reading;
+    const guide=seed.anchors, mouth=guide.mouth, dx=guide.rightEye.x-guide.leftEye.x,
+      dy=guide.rightEye.y-guide.leftEye.y;
+    const radius=Math.max(2,Math.min(5,Math.ceil(span(guide)*sx*.12)));
+    const votes=[];
+    for (const u of [-.60,-.30,0,.30,.60]) for (const v of [-.17,.17]) {
+      const x=(u*dx-v*dy)*sx,y=(u*dy+v*dx)*sy;
+      const from={x:mouth.x*sx+x,y:mouth.y*sy+y};
+      const to={x:fit.mouth.x*sx+x,y:fit.mouth.y*sy+y};
+      const hit=patchMotion(before,after,w,h,from,radius,to);
+      if (hit && hit.error<Math.min(13,3+hit.contrast*.13)) votes.push({...hit,u,v});
+    }
+    const groups=votes.map(p=>votes.filter(q=>Math.hypot(q.x-p.x,q.y-p.y)<=1.5));
+    const group=groups.sort((a,b)=>b.length-a.length)[0];
+    if (!group || group.length<4 || group.length<.7*votes.length ||
+        !group.some(p=>p.v<0) || !group.some(p=>p.v>0) ||
+        Math.max(...group.map(p=>p.u))-Math.min(...group.map(p=>p.u))<.5) return reading;
+    // With only an eye track, require independent support on both sides of the
+    // mouth too. A sliver of one corner cannot establish the whole outline.
+    if (partialEntry && !(group.some(p=>p.u<=-.3) && group.some(p=>p.u>=.3))) return reading;
+    const mean=k=>group.reduce((s,p)=>s+p[k],0)/group.length;
+    const center={x:mouth.x+mean('x')/sx, y:mouth.y+mean('y')/sy};
+    if (Math.hypot(center.x-reading.anchors.mouth.x,center.y-reading.anchors.mouth.y)>.6*span(guide)) return reading;
+    const anchors={...reading.anchors,mouth:center};
+    return {...reading,anchors,mouthOpacity:partialEntry ? 1 : reading.mouthOpacity,inkLips:lipAxes(seed.inkLips,guide,anchors)};
+  }
+
   function refineEntryReading(reading, ref, fit, eye, image, w, h, sx, sy) {
     if (reading.data || reading.inkEyes || reading.profile) return reading;
     const anchors={...reading.anchors}, inkEyes=[null,null];
@@ -279,6 +322,7 @@
   const entranceWindow = 12;
   async function recoverEnteringEyes(source,cache,signal) {
     const {frames,images,width:w,height:h}=cache, sx=w/source.width, sy=h/source.height;
+    const entrances=[];
     let sliceStart=Date.now();
     for (let i=1;i<frames.length;i++) {
       if (Date.now()-sliceStart>18 && typeof setTimeout==='function') {
@@ -321,7 +365,8 @@
             // its other measured parts and correct each eye only when pixels
             // verify the better landmark independently on this same frame.
             if (j!==source.fitFrameIndex) {
-              frames[j][slot]=refineEntryReading(frames[j][slot],ref,fit,eye,images[j],w,h,sx,sy);
+              const reading=refineEntryReading(frames[j][slot],ref,fit,eye,images[j],w,h,sx,sy);
+              frames[j][slot]=enteringLipOutline(reading,seed,fit,images[at],images[j],w,h,sx,sy);
             }
           } else {
             if (sign*(fit[eye].x-seed.anchors[eye].x)<1 ||
@@ -329,14 +374,18 @@
             // A source slot can first appear after several empty frames.
             // Keep the cached array dense for hit testing and correction pins.
             while (frames[j].length<=slot) frames[j].push({anchors:fit,visible:false});
-            frames[j][slot]={anchors:fit,sparse:true,visible:true,partial:true,entranceFrame:at,profile:true,
+            if (j===i-1) entrances.push({at,slot});
+            const reading={anchors:fit,sparse:true,visible:true,partial:true,entranceFrame:at,profile:true,
               profileSpan:span(seed.anchors),inkEyes:seed.inkEyes,leftEyeOpacity:ref.leftEyeOpacity,
               rightEyeOpacity:ref.rightEyeOpacity,noseOpacity:0,mouthOpacity:0};
+            frames[j][slot]=j===i-1 && j!==source.fitFrameIndex
+              ? enteringLipOutline(reading,seed,fit,images[at],images[j],w,h,sx,sy) : reading;
           }
           last=fit;
         }
       }
     }
+    return entrances;
   }
 
   // Eye matches can carry the head past the edge, but cannot establish that
@@ -1341,6 +1390,155 @@
     return frames;
   }
 
+  // Move a neighboring landmark into this frame using the pixels around the
+  // feature. The eye line predicts the local scale and roll of its neighbors.
+  // Require independent patches to agree before using their displacement.
+  function measuredFeatureOffset(before, after, key, previous, current, w, h, sx, sy, searchRatio=.28, minVotes=2) {
+    const from=previous.anchors, to=current.anchors;
+    const a=from[key], b=to[key];
+    const ax=from.rightEye.x-from.leftEye.x, ay=from.rightEye.y-from.leftEye.y;
+    const bx=to.rightEye.x-to.leftEye.x, by=to.rightEye.y-to.leftEye.y;
+    const search=Math.min(14,Math.max(3,Math.ceil(Math.hypot(bx*sx,by*sy)*searchRatio)));
+    const votes=[];
+    for (const [u,v] of [[0,0],[-.20,-.09],[.20,.09],[-.12,.20],[.12,-.20]]) {
+      const p={x:(a.x+u*ax-v*ay)*sx,y:(a.y+u*ay+v*ax)*sy};
+      const q={x:(b.x+u*bx-v*by)*sx,y:(b.y+u*by+v*bx)*sy};
+      const match=patchMotion(before,after,w,h,p,search,q);
+      if (!match || match.error>Math.min(14,4+.12*match.contrast)) continue;
+      votes.push({x:match.x+p.x-q.x,y:match.y+p.y-q.y,p});
+    }
+    let best=[];
+    for (const vote of votes) {
+      const group=votes.filter(peer=>Math.hypot(vote.x-peer.x,vote.y-peer.y)<1.6);
+      if (group.length>best.length && group.some(peer=>Math.hypot(peer.p.x-vote.p.x,peer.p.y-vote.p.y)>3.5)) best=group;
+    }
+    if (best.length<minVotes) return null;
+    return {x:best.reduce((sum,k)=>sum+k.x,0)/best.length/sx,y:best.reduce((sum,k)=>sum+k.y,0)/best.length/sy};
+  }
+
+  function reliableMean(values) {
+    // Ignore one extreme (including a mistaken current measurement) when
+    // enough independently verified frames can establish this feature.
+    const sorted=values.sort((a,b)=>a-b);
+    const center=sorted.length>=4 ? sorted.slice(1,-1) : sorted;
+    return center.reduce((sum,value)=>sum+value,0)/center.length;
+  }
+
+  // A redetected ink face can jitter on alternating pupil or nostril strokes.
+  // Average only landmarks that can be carried onto this image by its own
+  // texture. A true pan, rotation or expression is applied before averaging.
+  async function steadyMeasuredLandmarks(source, cache, signal, entrances) {
+    const {images,frames,width:w,height:h}=cache, sx=w/source.width,sy=h/source.height;
+    const measured=t=>t?.visible && !t.partial && (t.sparse || t.shape?.sparse) && !t.profile && t.inkEyes?.every(Boolean) &&
+      t.inkEyes.length===2 && span(t.anchors)*sx>=12;
+    const cuts=images.map((image,i)=>sceneChanged(images[i-1],image));
+    const original=frames.map(row=>row.slice());
+    // If another visible face could occupy the same patch, keep the current
+    // observation. Neighbor frames are evidence for this particular wearer.
+    const ambiguous=(row,slot,track)=>row.some((other,k)=>k!==slot && other?.visible && overlapsFace(other,track));
+    let sliceStart=Date.now();
+    for (let i=0;i<frames.length;i++) for (const [slot,target] of original[i].entries()) {
+      if (Date.now()-sliceStart>18 && typeof setTimeout==='function') {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        signal.throwIfAborted();
+        sliceStart=Date.now();
+      }
+      if (i===(source.fitFrameIndex ?? 0) || !target?.visible || ambiguous(original[i],slot,target)) continue;
+      // A one-frame change from a real mesh to a generic fit can change the
+      // lip stencil as well as the anchor locations. Use the earlier mesh
+      // only when both neighboring measurements independently align every
+      // feature onto this frame. Never bridge a cut or an occluded feature.
+      const prev=original[i-1]?.[slot], next=original[i+1]?.[slot];
+      if (target.measured && target.sparse && !target.profile && !target.inkLips && !target.inkEyes &&
+        prev?.data && next?.data && prev.swapped===next.swapped && !cuts[i] && !cuts[i+1] &&
+        [prev,target,next].every(t=>features.every(k=>t[k+'Opacity']>.75)) &&
+        overlapsFace(prev,target) && overlapsFace(target,next) &&
+        !ambiguous(original[i-1],slot,prev) && !ambiguous(original[i+1],slot,next)) {
+        const anchors={};
+        for (const key of features) {
+          const a=measuredFeatureOffset(images[i-1],images[i],key,prev,target,w,h,sx,sy,.35);
+          const b=measuredFeatureOffset(images[i+1],images[i],key,next,target,w,h,sx,sy,.35);
+          if (!a || !b || Math.hypot(a.x-b.x,a.y-b.y)>span(target.anchors)*.13) break;
+          anchors[key]={x:target.anchors[key].x+(a.x+b.x)/2,y:target.anchors[key].y+(a.y+b.y)/2};
+        }
+        if (anchors.mouth) frames[i][slot]={...target,anchors,shape:prev};
+      }
+      if (!measured(target)) continue;
+      const shifts={leftEye:[],rightEye:[],nose:[]};
+      for (const dir of [-1,1]) for (let step=1;step<=4;step++) {
+        const j=i+dir*step, prior=original[j]?.[slot];
+        if (!measured(prior) || cuts[Math.max(j,j-dir)] || !overlapsFace(target,prior) || ambiguous(original[j],slot,prior) ||
+          (prior.noseOpacity===0)!==(target.noseOpacity===0)) break;
+        const ratio=span(prior.anchors)/span(target.anchors);
+        if (ratio<.75 || ratio>1.33) break;
+        for (const key of Object.keys(shifts)) {
+          if (target[key+'Opacity']===0 || prior[key+'Opacity']===0) continue;
+          const offset=measuredFeatureOffset(images[j],images[i],key,prior,target,w,h,sx,sy);
+          if (!offset) continue;
+          if (key!=='nose' && target.noseOpacity===0 && target.mouthOpacity===0) {
+            // Quantization can change the fitted height of a large pupil by
+            // several pixels and clip the painted tear differently each time.
+            // Compare aperture in eye-span units so real zoom is retained.
+            // A closing lid or an oblique change gets its own current mask.
+            const i=key==='leftEye' ? 0 : 1, a=target.inkEyes[i], b=prior.inkEyes[i];
+            if (Math.abs(Math.log(a.rx/b.rx))<.20 && Math.abs(Math.log(a.ry/b.ry))<.20) offset.pupil=b;
+          }
+          shifts[key].push(offset);
+        }
+      }
+      const anchors={...target.anchors};
+      for (const [key,offsets] of Object.entries(shifts)) {
+        if (!offsets.length) continue;
+        const correction=dimension=>reliableMean(offsets.map(delta=>delta[dimension]).concat(0));
+        anchors[key]={x:anchors[key].x+correction('x'),y:anchors[key].y+correction('y')};
+      }
+      if (Object.keys(shifts).every(key=>anchors[key]===target.anchors[key])) continue;
+      const old=target.anchors, oldSpan=span(old), newSpan=span(anchors);
+      // Adjusting the brows must preserve the measured outline on the mouth.
+      const inkLips=lipAxes(target.inkLips,old,anchors);
+      const inkEyes=target.inkEyes.map((p,i)=>{
+        const matched=shifts[i===0 ? 'leftEye' : 'rightEye'].filter(vote=>vote.pupil);
+        const radius=k=>reliableMean(matched.map(vote=>vote.pupil[k]).concat(p[k]))*oldSpan/newSpan;
+        return {rx:radius('rx'),ry:radius('ry')};
+      });
+      frames[i][slot]={...target,anchors,inkEyes,inkLips};
+    }
+    // A cropped cartoon can switch between several nose estimates as more
+    // of its snout appears. Keep the first established nose only as long as
+    // three independent patches around that exact landmark still travel
+    // with the measured eye pair. A cut, overlap or change of pose ends it.
+    const snoutVisible=t=>t?.visible && !t.profile && t.noseOpacity>.75 &&
+      t.leftEyeOpacity>.75 && t.rightEyeOpacity>.75 && t.inkEyes?.length===2 &&
+      t.inkEyes.every(Boolean) && span(t.anchors)*sx>=12;
+    for (const {at,slot} of entrances) {
+      const seed=frames[at][slot];
+      if (!snoutVisible(seed) || ambiguous(frames[at],slot,seed)) continue;
+      const a=seed.anchors, ax=a.rightEye.x-a.leftEye.x, ay=a.rightEye.y-a.leftEye.y;
+      const length=ax*ax+ay*ay, dx=a.nose.x-a.leftEye.x, dy=a.nose.y-a.leftEye.y;
+      for (const dir of [-1,1]) for (let i=at+dir;i>=0 && i<frames.length;i+=dir) {
+        const t=frames[i][slot];
+        if (!snoutVisible(t) || cuts[Math.max(i,i-dir)] ||
+            i===(source.fitFrameIndex ?? 0) || ambiguous(frames[i],slot,t) ||
+            !overlapsFace(t,frames[i-dir][slot])) break;
+        const b=t.anchors, bx=b.rightEye.x-b.leftEye.x, by=b.rightEye.y-b.leftEye.y;
+        const cos=(ax*bx+ay*by)/length, sin=(ax*by-ay*bx)/length;
+        const scale=Math.hypot(cos,sin);
+        if (scale<.8 || scale>1.25 || cos<.90*scale) break;
+        const projected={x:b.leftEye.x+cos*dx-sin*dy,y:b.leftEye.y+sin*dx+cos*dy};
+        if (Math.hypot(projected.x-b.nose.x,projected.y-b.nose.y)>.4*span(b)) break;
+        const offset=measuredFeatureOffset(images[at],images[i],'nose',seed,{anchors:{...b,nose:projected}},w,h,sx,sy,.10,3);
+        if (!offset || Math.hypot(offset.x,offset.y)>.13*span(b)) break;
+        const nose={x:projected.x+offset.x,y:projected.y+offset.y};
+        frames[i][slot]={...t,anchors:{...b,nose}};
+        if (Date.now()-sliceStart>18 && typeof setTimeout==='function') {
+          await new Promise(resolve=>setTimeout(resolve,0));
+          signal.throwIfAborted();
+          sliceStart=Date.now();
+        }
+      }
+    }
+  }
+
   async function prepareTracking(source,motion,signal,onTracking,through=source.frameCount-1) {
     const cache=motion.cache;
     if (cache.ready) return cache;
@@ -1360,7 +1558,8 @@
     const complete=cache.frames.length===source.frameCount;
     const result={...cache,frames:cache.frames.map(row=>row.slice())};
     normalizeTrackedWearers(source,result);
-    await recoverEnteringEyes(source,result,signal);
+    const entrances=await recoverEnteringEyes(source,result,signal);
+    await steadyMeasuredLandmarks(source,result,signal,entrances);
     delete result.moments;
     result.ready=true;
     // Never publish a partly normalized timeline if another upload or scrub

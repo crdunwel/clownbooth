@@ -11,13 +11,22 @@ const parts = ['leftEye', 'rightEye', 'nose', 'mouth'];
 function installPixelCheck() {
   window.inspectReviewFrame = (frame, output, report) => {
     const number = frame.index+1;
-    if (number < 31 || number > 39) return;
+    const eye = number>=31 && number<=39, lip = number>=144 && number<=146;
+    if (!eye && !lip) return;
+    const [left,top,right,bottom] = eye ? [0,46,40,100] : [204,214,217,220];
     const r = report.photoRect, sx = output.displayWidth/report.printWidth, sy = output.displayHeight/report.printHeight;
-    const x = Math.round(r.x*sx), y = Math.round((r.y+r.height*46/363)*sy);
-    const w = Math.round((r.x+r.width*40/320)*sx)-x, h = Math.round((r.y+r.height*100/363)*sy)-y;
+    const x = Math.round((r.x+r.width*left/320)*sx), y = Math.round((r.y+r.height*top/363)*sy);
+    const w = Math.round((r.x+r.width*right/320)*sx)-x, h = Math.round((r.y+r.height*bottom/363)*sy)-y;
     const ctx = new OffscreenCanvas(w,h).getContext('2d');
     ctx.drawImage(output,x,y,w,h,0,0,w,h);
     const {data} = ctx.getImageData(0,0,w,h);
+    if (lip) {
+      const chroma = [];
+      for (let i=0; i<data.length; i+=4) chroma.push(data[i+2]-data[i+1]);
+      chroma.sort((a,b)=>a-b);
+      frame.lipBlueMinusGreen = chroma[Math.floor(chroma.length/2)];
+      return;
+    }
     let count = 0;
     for (let i=0; i<data.length; i+=4) {
       if (data[i+1]-data[i]>24 && data[i+2]-data[i]>30 && data[i+1]>48) count++;
@@ -85,6 +94,10 @@ function check(report) {
     assert.ok(Math.hypot(eye.x-x,eye.y-y) <= 8, label+' missed the visible pupil');
   }
   console.log('PASS Backward-tracked eye (frames 18–24)');
+  for (const number of [25,26,27]) {
+    const face = report.frames[number-1].faces.find(f=>f.look==='pierrot');
+    assert.ok(face?.inkLips && face.opacity.mouth>=.2, 'Missing the early clipped lip contour on frame '+number);
+  }
   scene('Two people during the pan',26,29,2,(faces,label)=>{
     const [left,right] = [...faces].sort((a,b)=>a.anchors.nose.x-b.anchors.nose.x);
     assert.ok(left.anchors.nose.x < width/2 && right.anchors.nose.x > width/2 &&
@@ -123,6 +136,25 @@ function check(report) {
   const crop = report.frames[38].faces[0];
   assert.ok(crop?.inkLips && crop.inkEyes, 'The sudden crop on frame 39 lost the drawn mouth or pupils');
   console.log('PASS Lip contour during the pan and crop (frames 34–39)');
+  // Measured motion of the unpainted image patch on each consecutive pair,
+  // in source pixels. Test the motion remaining after the pan or zoom.
+  const displacements = [
+    [6,'classic','nose',-3,0], [7,'classic','mouth',-2,0],
+    [27,'pierrot','nose',-6,0], [29,'pierrot','nose',-12,0],
+    [41,'pierrot','leftEye',0,-1], [54,'pierrot','leftEye',0,-1], [55,'pierrot','leftEye',0,0],
+    [63,'pierrot','nose',0,-1], [65,'pierrot','leftEye',0,0], [67,'pierrot','mouth',5,0],
+    [85,'pierrot','leftEye',1,0], [99,'pierrot','leftEye',-2,-1]
+  ];
+  for (const [number,look,part,dx,dy] of displacements) {
+    const point = i=>report.frames[i].faces.find(f=>f.look===look)?.anchors[part];
+    const before=point(number-2), after=point(number-1);
+    assert.ok(before && after && Math.hypot(after.x-before.x-dx,after.y-before.y-dy)<=4,
+      'Frame '+number+' '+part+' jumped relative to the source image');
+  }
+  for (const frame of report.frames.slice(143,146)) {
+    assert.ok(frame.lipBlueMinusGreen>=6, 'Frame '+(frame.index+1)+' lost the plum lip color in the downloaded GIF');
+  }
+  console.log('PASS Motion at reviewed jumps and exported lip color on frames 144–146');
   scene('Close-up of the eyes',74,102,1,([face],label)=>partial(face,['leftEye','rightEye'],label));
   const byHorizontalPosition = (a,b)=>a.anchors.nose.x-b.anchors.nose.x;
   const [woman,entrant]=[...report.frames[26].faces].sort(byHorizontalPosition);

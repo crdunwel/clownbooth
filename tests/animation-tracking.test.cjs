@@ -62,7 +62,7 @@ function createRenderer(drawingFaces) {
       referenceFace:() => ({inferred:true})
     },
     ClownPhoto:{drawingFaces,async animationFaces(canvas) { calls++; return canvas.people; }},
-    ClownPaint:{draw(ctx, points, look, intensity, sizes, geometry) {
+    ClownPaint:{lipIndices:[0],draw(ctx, points, look, intensity, sizes, geometry) {
       drawn.push({points,look, ...(sizes.inkLips && {inkLips:sizes.inkLips}), mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
         hidden:Object.keys(sizes.hiddenFeatures || {}).filter(k=>sizes.hiddenFeatures[k]).sort(),
         eyes:[sizes.leftEyeOpacity,sizes.rightEyeOpacity],profile:sizes.profile,profileSpan:sizes.profileSpan,profileCheek:sizes.profileCheek,geometry});
@@ -652,4 +652,137 @@ test('an exiting wearer keeps only the visible eye through border jitter, on eit
     assert.ok(removed.frames.every(row=>row.length===1 && row[0].look==='neighbor'));
     assert.deepEqual((await engine.render(source,subjects)).frames,frames,'undo restores the same track');
   }
+});
+
+test('source motion removes a single detector jump while a moving ink lip stays registered',async()=>{
+  const engine=createRenderer(), pupil={rx:.16,ry:.12};
+  const subjects=[subject(anchors(50,25,22))];
+  const poses=[50,52,54,59,63,61,65].map(x=>anchors(x,25,22));
+  const inputs=poses.map((truth,i)=>{
+    const measured=structuredClone(truth);
+    if (i===3) {
+      measured.leftEye.x+=3; measured.leftEye.y-=3;
+      measured.nose.y+=4;
+    }
+    const image=frame(30,[{anchors:truth,speckled:true}]);
+    const dx=measured.rightEye.x-measured.leftEye.x,dy=measured.rightEye.y-measured.leftEye.y;
+    // All frames have the same mouth boundary in the subject's *moving* pixels.
+    const ring=[[-3,0],[0,2],[3,0]].map(([x,y])=>({x:(x*dx+y*dy)/(dx*dx+dy*dy),y:(y*dx-x*dy)/(dx*dx+dy*dy)}));
+    image.people=[{anchors:measured,inkEyes:[pupil,pupil],inkLips:[ring]}];
+    return image;
+  });
+  const shot=timeline(inputs), drawing=(await engine.render(shot,subjects)).frames[3][0], a=drawing.points;
+  assert.ok(Math.hypot(a.leftEye.x-poses[3].leftEye.x,a.leftEye.y-poses[3].leftEye.y)<1.3);
+  assert.ok(Math.abs(a.nose.y-poses[3].nose.y)<1.5);
+  const p=drawing.inkLips[0][0],dx=a.rightEye.x-a.leftEye.x,dy=a.rightEye.y-a.leftEye.y;
+  assert.ok(Math.abs(dx*p.x-dy*p.y+3)<.00001 && Math.abs(dy*p.x+dx*p.y)<.00001,'same source contour');
+  const edit=structuredClone(a);
+  edit.nose.y+=6;
+  const pinned=await engine.render(shot,subjects,{momentEdits:[{slot:0,frameIndex:3,anchors:edit,guideAnchors:a}]});
+  assert.equal(pinned.frames[3][0].points.nose.y,edit.nose.y);
+});
+
+test('a single sparse fallback between two agreeing meshes retains the supported lip shape',async()=>{
+  const engine=createRenderer(),poses=[46,48,52,54,57].map(x=>anchors(x,25,18));
+  const mesh=Array.from({length:478},()=>({x:48,y:27,z:0}));
+  const inputs=poses.map((truth,i)=>{
+    const image=frame(i%2 ? 39 : 20,[{anchors:truth,speckled:true}]);
+    const measured=structuredClone(truth);
+    if (i===2) measured.mouth.y-=4;
+    image.people=[i===2 ? {anchors:measured} : {anchors:measured,mesh}];
+    return image;
+  });
+  const subjects=[subject(poses[0])], shot=timeline(inputs);
+  const repaired=(await engine.render(shot,subjects)).frames[2][0];
+  assert.ok(repaired.geometry.mesh,'the four-point fallback recovered the real surrounding mesh');
+  assert.ok(Math.abs(repaired.points.mouth.y-poses[2].mouth.y)<1.5);
+  const cut=frame(225,[{anchors:poses[3],mesh}]);
+  const interrupted=timeline([inputs[0],inputs[1],inputs[2],cut]);
+  const skipped=(await engine.render(interrupted,subjects)).frames[2][0];
+  assert.ok(!skipped.geometry.mesh,'a hard cut must not contribute a mesh');
+});
+
+test('small ink pupil measurement changes settle while a closing eyelid keeps its own mask',async()=>{
+  const engine=createRenderer(), guide=anchors(55,30,21);
+  const inputs=Array.from({length:9},(_,i)=>{
+    const a=anchors(55+i,30,21),image=frame(i%2 ? 39 : 20,[{anchors:a,speckled:true}]);
+    const ry=i===6 ? .05 : i%2 ? .175 : .15;
+    image.people=[{anchors:a,inkEyes:[{rx:.20,ry},{rx:.20,ry}],noseOpacity:0,mouthOpacity:0}];
+    return image;
+  });
+  const out=await engine.render(timeline(inputs),[subject(guide)]);
+  const height=i=>out.frames[i][0].geometry.inkEyes[1].ry;
+  assert.ok(Math.abs(height(3)-height(4))<.013,'stationary aperture should not follow alternating fits');
+  assert.ok(Math.abs(height(6)-.05)<.00001,'clear aperture change survives the filter');
+});
+
+test('a newly measured entrant borrows its traced lip only when both lip regions match',async()=>{
+  const contour=[[{x:-.55,y:0},{x:0,y:-.16},{x:.55,y:.02},{x:0,y:.16}]];
+  const eye={rx:.10,ry:.08};
+  async function render(covered, inset=0) {
+    const entrants=[125,121,117,113,109,105].map((x,i)=>({
+      anchors:anchors(x-inset,28,18),speckled:true,...(i>=4 ? {inkLips:contour,inkEyes:[eye,eye]} : {})
+    }));
+    const inputs=entrants.map((person,i)=>{
+      const image=frame(30,[alice,person]);
+      if (i<2) image.people=[alice];
+      const mouth=person.anchors.mouth;
+      for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+        const dx=x-mouth.x,dy=y-Math.round(mouth.y);
+        if (Math.abs(dx)>15 || Math.abs(dy)>9) continue;
+        const noise=Math.sin(dx*12.83+dy*17.73)*10043;
+        const occluded=covered && (i===3 || (i===1 && dx>=0));
+        const value=occluded ? 63 : 25+(noise-Math.floor(noise))*195;
+        image.data.fill(value,4*(y*width+x),4*(y*width+x)+3);
+      }
+      return image;
+    });
+    const result=await createRenderer().render(timeline(inputs),[subject(alice.anchors)]);
+    return result.frames.map(row=>row.find(f=>f.look==='new arrival'));
+  }
+  const exposed=await render(false), covered=await render(true);
+  assert.ok(exposed[3]?.inkLips,'the sparse measured face receives its confirmed outline');
+  assert.ok(covered[3] && !covered[3].inkLips,'a new foreground surface blocks outline transfer');
+  for (const i of [0,1]) assert.ok(!exposed[i]?.inkLips,'the eye-only entrance stays eye-only');
+  const entering=await render(false,5), halfCovered=await render(true,5);
+  assert.ok(entering[1]?.inkLips && entering[1].mouth>0,'two visible sides confirm lips before a full-face detection');
+  assert.equal(entering[1].nose,0);
+  assert.deepEqual(entering[1].eyes,[1,0]);
+  assert.ok(!halfCovered[1]?.inkLips,'one visible corner cannot transfer the full lip');
+});
+
+test('a cropped nose follows its verified texture despite conflicting fits on either side of the poster',async()=>{
+  const centers=[124,120,116,112,108,104,100,96,92,88];
+  const eye={rx:.12,ry:.09};
+  const inputs=centers.map((x,i)=>{
+    const a=anchors(x,31,20), image=frame(28,[alice,{anchors:a,speckled:true}]);
+    const guess=structuredClone(a);
+    if (i===3) guess.nose.x+=5;
+    if (i>=5) guess.nose.x-=5;
+    image.people=i<3 ? [alice] : [alice,{anchors:guess,...(i>=4 ? {inkEyes:[eye,eye]} : {})}];
+    return image;
+  });
+  const poster=anchors(centers[4],31,20);
+  const faces=[subject(alice.anchors),subject(poster,{look:'second',inkEyes:[eye,eye]})];
+  const source=timeline(inputs,{fitFrameIndex:4}), engine=createRenderer();
+  const out=await engine.render(source,faces);
+  for (const i of [3,4,5,6,7,8,9]) {
+    const p=out.frames[i].find(f=>f.look==='second');
+    assert.ok(p && Math.abs(p.points.nose.x-centers[i])<1.5,'nose stays on the same source pixels at '+i);
+    assert.equal(p.points.nose.x,engine.facesAt(source,i).find(f=>f.subjectIndex===1).anchors.nose.x);
+  }
+  assert.deepEqual(out.frames[4].find(f=>f.look==='second').points.nose,poster.nose);
+  const moved=structuredClone(poster);
+  moved.nose.y-=4;
+  const edited=await engine.render(source,faces,{momentEdits:[{slot:1,subjectIndex:1,frameIndex:4,guideAnchors:poster,anchors:moved}]});
+  assert.deepEqual(edited.frames[4].find(f=>f.look==='second').points.nose,moved.nose);
+  const changed=inputs.map((image,i)=>{
+    if (i<8) return image;
+    const cut=frame(209,[alice,...image.people.slice(1).map(p=>({...p,speckled:true}))]);
+    cut.people=image.people;
+    return cut;
+  });
+  const next=(await createRenderer().render(timeline(changed,{fitFrameIndex:4}),faces)).frames[8];
+  const distinct=next.find(f=>f.points.nose.x>50);
+  assert.ok(distinct && Math.abs(distinct.points.nose.x-(centers[8]-5))<1.5,'a new shot keeps its own nose');
 });

@@ -71,6 +71,9 @@ async function prepareSheets() {
       throw Error('Decoded GIF length differs from the traced frame count.');
     }
   }
+  if (source.tracks.selectedTrack.repetitionCount !== output.tracks.selectedTrack.repetitionCount) {
+    throw Error('Export changed the GIF loop count.');
+  }
   const groups = [];
   const columns = 2, rows = 3, perSheet = columns*rows, gap = 12;
   const scale = Math.min(256/report.workingWidth, 300/report.workingHeight);
@@ -95,6 +98,7 @@ async function prepareSheets() {
       ctx.fillText('Source',x,y+34); ctx.fillText('Painted',x+w+4,y+34);
       const [{image:left},{image:right}] = await Promise.all([source, output].map(decoder=>decoder.decode({frameIndex:index})));
       try {
+        if (left.duration !== right.duration) throw Error('Export changed the delay on frame '+(index+1));
         window.inspectReviewFrame?.(frame,right,report);
         ctx.drawImage(left,x,y+42,w,h);
         const rect = report.photoRect, sx = right.displayWidth/report.printWidth, sy = right.displayHeight/report.printHeight;

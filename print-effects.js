@@ -283,7 +283,49 @@
     const codec = self.exports;
     const encoder = codec.GIFEncoder();
     const colorCache = new Uint16Array(64 * 64 * 64);
-    let palette, previous;
+    const occupied = new Uint8Array(65536);
+    let palette, previous, displayed;
+
+    function clipPalette(pixels) {
+      // Preserve nearby colors in illustrations, including a few pixels of paint.
+      // Bound the number of bins merged by the quantizer on full-color video.
+      occupied.fill(0);
+      let count = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const key = ((pixels[i] >>> 3) << 11) | ((pixels[i+1] >>> 2) << 5) | (pixels[i+2] >>> 3);
+        if (occupied[key]) continue;
+        occupied[key] = 1;
+        if (++count > 4096) return codec.quantize(pixels, 255, {format:'rgb444'});
+      }
+      return codec.quantize(pixels, 255, {format:'rgb565'});
+    }
+
+    function encodeClipFrame(pixels, width, height, delay, repeat) {
+      palette = clipPalette(pixels);
+      colorCache.fill(0);
+      const indices = indexFrame(pixels), transparentIndex = palette.length;
+      const previousFrame = Boolean(displayed);
+      if (!displayed) displayed = new Uint32Array(indices.length);
+      const colors = palette.map(([r,g,b]) => (r << 16) | (g << 8) | b);
+      for (let p = 0; p < indices.length; p++) {
+        const color = colors[indices[p]];
+        if (previousFrame) {
+          const old = displayed[p];
+          if (old === color) { indices[p] = transparentIndex; continue; }
+          const i = p*4, r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+          const oldError = (r-(old>>>16))**2 + (g-((old>>>8)&255))**2 + (b-(old&255))**2;
+          // Compare with the *current original*. This keeps a stationary lip
+          // from flashing between palette entries without accumulating a trail.
+          if (oldError <= 100) {
+            const error = (r-(color>>>16))**2 + (g-((color>>>8)&255))**2 + (b-(color&255))**2;
+            if (oldError <= error+9) { indices[p] = transparentIndex; continue; }
+          }
+        }
+        displayed[p] = color;
+      }
+      encoder.writeFrame(indices, width, height, {palette:palette.concat([[0,0,0]]), delay, repeat,
+        dispose:1, transparent:previousFrame, transparentIndex});
+    }
 
     function indexFrame(pixels) {
       const indices = new Uint8Array(pixels.length / 4);
@@ -304,10 +346,7 @@
       try {
         const {pixels, width, height, delay, repeat, last} = data;
         if (data.localPalette) {
-          // An uploaded clip can cut to colors absent from the first frame.
-          const colors = codec.quantize(pixels, 256, {format:'rgb444'});
-          const indices = codec.applyPalette(pixels, colors);
-          encoder.writeFrame(indices, width, height, {palette:colors, delay, repeat, dispose:1});
+          encodeClipFrame(pixels, width, height, delay, repeat);
         } else {
           const first = !palette;
           if (first) palette = codec.quantize(pixels, 255, {format:'rgb565'});
