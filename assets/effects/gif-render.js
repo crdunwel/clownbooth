@@ -488,7 +488,7 @@
       const priorAppearance = references.map(ref => ref?.appearance);
       if (cut) references.fill(null);
       let tracks = cache.frames[index];
-      let predictions, search, redrawn;
+      let predictions, search, redrawn, detailedInk;
       if (!tracks) {
         const slots = Math.max(bases.length, previous.length);
         predictions = Array.from({length:slots}, (_,i) => {
@@ -576,7 +576,7 @@
             } else if (eyeFit && !candidate.profile && candidate.noseOpacity !== 0) {
               // A lone sparse frontal estimate can invent a second eye on the
               // same profile. Keep the verified eye until another frame agrees.
-              return {anchors:eyeFit, visible:true, partial:true, shape:ref.shape,
+              return {anchors:eyeFit, visible:true, partial:true, matchedFrame:ref.index, shape:ref.shape,
                 ...featureVisibility(ref), mouthOpacity:ref.mouthOpacity && mouthSupport(ref,eyeFit,gray,w,h,sx,sy)};
             }
           }
@@ -586,6 +586,14 @@
           // last full mesh to the current pixels in that case.
           const preferPartial = boundary && ref.shape?.data && !candidate?.mesh && !candidate?.profile;
           if (candidate && !preferPartial) {
+            // Downsampling can break a thin painted outline for a frame.
+            // Remeasure the current pixels before switching to a generic lip.
+            if (!cut && old?.visible && old.inkLips && !candidate.inkLips && !candidate.mesh &&
+                !candidate.profile && candidate.mouthOpacity !== 0 && Math.max(canvas.width,canvas.height)>216 &&
+                window.ClownPhoto?.drawingFaces) {
+              detailedInk ||= window.ClownPhoto.drawingFaces(canvas,candidates,320);
+              if (detailedInk[j]?.inkLips) candidate=detailedInk[j];
+            }
             return {...packMesh(candidate, !cut && old?.visible ? old : null), visible:true, measured:true};
           }
           if (boundary) {
@@ -601,7 +609,7 @@
               if (preferPartial) candidates.forEach((face,k) => {
                 if (!face.mesh && overlapsFace({anchors:estimate},face)) used.add(k);
               });
-              return {anchors:estimate, visible:true, partial:true, shape:ref.shape,
+              return {anchors:estimate, visible:true, partial:true, matchedFrame:ref.index, shape:ref.shape,
                 ...featureVisibility(ref), mouthOpacity:ref.mouthOpacity && Math.min(ref.mouthOpacity,mouthSupport(ref,estimate,gray,w,h,sx,sy))};
             }
           }
@@ -694,6 +702,7 @@
     for (const name of [...features,'cheeks']) {
       sizes[name] = (face.baseSizes?.[name] ?? 1)*(face.adjustments?.[name] ?? 1)*(face.adjustments?.all ?? 1);
     }
+    if (face.hiddenFeatures) sizes.hiddenFeatures = face.hiddenFeatures;
     return sizes;
   }
 
@@ -755,6 +764,37 @@
     return Math.max(0,1-Math.sqrt(difference)/.85);
   }
 
+  // A hand-hidden feature describes this view. If it moves back into the
+  // picture or a confident new measurement sees it, let the renderer use it.
+  function hiddenInView(pin, target, anatomy, width, height) {
+    const hidden=pin.edit.hiddenFeatures;
+    if (!hidden || !Object.keys(hidden).length) return hidden;
+    const origin=pin.edit.guideAnchors;
+    const side=pin.edit.profile==null ? pin.person?.side ?? 0 :
+      pin.edit.profile ? Math.sign((pin.edit.leftEyeOpacity||0)-(pin.edit.rightEyeOpacity||0)) : 0;
+    const source={shape:anchorShape(origin),side};
+    const view=target || {shape:anchorShape(anatomy),side:source.side};
+    if (poseSimilarity(source,view)<.58) return {};
+    // Sparse drawing detectors often report both eyes even in a three-quarter
+    // view. The nose sliding back across the eye-to-mouth axis is a second cue.
+    const noseAcross=features.indexOf('nose')*2;
+    const yaw=source.shape[noseAcross], nextYaw=view.shape[noseAcross];
+    const turnedBack=Math.abs(yaw)>.15 && Math.sign(yaw)*nextYaw<.06;
+    const margin=(p,scale)=>Math.min(p.x,p.y,width-1-p.x,height-1-p.y)/Math.max(1,scale);
+    const result={};
+    for (const [key,off] of Object.entries(hidden)) {
+      if (!off) continue;
+      if (features.includes(key)) {
+        if (turnedBack && (key==='leftEye' || key==='rightEye')) continue;
+        const oldOpacity=pin.edit[key+'Opacity'] ?? pin.person?.track[key+'Opacity'];
+        if (oldOpacity<=.35 && target?.track[key+'Opacity']>=.75) continue;
+        if (margin(origin[key],span(origin))<.04 && margin(anatomy[key],span(anatomy))>.2) continue;
+      }
+      result[key]=true;
+    }
+    return result;
+  }
+
   function transferAnchors(original,edited,tracked) {
     const center = a => features.reduce((m,k) => ({x:m.x+a[k].x/4,y:m.y+a[k].y/4}),{x:0,y:0});
     const from=center(original), to=center(tracked);
@@ -796,6 +836,16 @@
     if (cache.moments) return cache.moments;
     const {images,width:w,height:h} = cache, sx=w/source.width, sy=h/source.height;
     const frames=[];
+    function nearby(a,b) {
+      const small=Math.min(span(a.anchors),span(b.anchors));
+      return small*sx>=6 && Math.max(span(a.anchors),span(b.anchors))<=small*1.5 &&
+        Math.hypot(a.anchors.nose.x-b.anchors.nose.x,a.anchors.nose.y-b.anchors.nose.y)<small*.75;
+    }
+    function textureFollows(a,b,from,to) {
+      const flow=predict(a.anchors,from,to,w,h,sx,sy,a.track);
+      return flow.support>=3 && nearby({anchors:flow.anchors},b) &&
+        appearanceError(a.sample,appearance(flow.anchors,to,w,h,sx,sy))<.2;
+    }
     let time=0, nextSegment=0;
     for (const [i,tracks] of cache.frames.entries()) {
       const gray=images[i], prior=frames[i-1], cut=sceneChanged(images[i-1],gray);
@@ -826,8 +876,29 @@
           }
         }
         const side=track.profile ? Math.sign((track.leftEyeOpacity||0)-(track.rightEyeOpacity||0)) : 0;
-        return {anchors,track,shape:anchorShape(anchors),sample,side,slot,segment:continuous?prev.segment:++nextSegment};
+        // At the crop edge most of the appearance grid can be outside the
+        // image. A verified partial already matched this slot's measured eye
+        // patches. The tracker clears its reference on cuts and replaces it
+        // when it measures somebody else, even when it reuses the same slot.
+        const matched=frames[track.matchedFrame]?.people[slot];
+        const segment=matched?.segment ?? (continuous ? prev.segment : ++nextSegment);
+        return {anchors,track,shape:anchorShape(anchors),sample,side,slot,segment};
       });
+      // A detector may rotate a new face's first reading, then give its better
+      // measurement a fresh slot. Compare the actual adjacent images in each
+      // coordinate system. A crowded overlap or a cut must start a new identity.
+      if (prior && !cut) {
+        for (const person of people) {
+          if (!person || person.track.matchedFrame!=null || prior.people.some(p=>p?.segment===person.segment)) continue;
+          const peers=prior.people.filter(p=>p && nearby(p,person));
+          if (peers.length!==1) continue;
+          const prev=peers[0];
+          if (people.some(p=>p && p!==person && (p.segment===prev.segment || nearby(p,prev)))) continue;
+          if (textureFollows(prev,person,images[i-1],gray) || textureFollows(person,prev,gray,images[i-1])) {
+            person.segment=prev.segment;
+          }
+        }
+      }
       frames.push({time,people,cut,stamp:sceneStamp(gray,w,h)});
       time+=Math.max(1,cache.delays[i] || 100);
     }
@@ -853,10 +924,15 @@
     // determines their interpolation, and a much more similar pose can beat
     // a nearer example from the same side of the timeline.
     function consider(index,pin,slot,anatomy,similarity) {
-      if (similarity<=.05) return;
+      if (!pin.edit.removed && similarity<=.05) return;
       const items=picks[index];
       let pick=items.find(p=>slot>=0 ? p.slot===slot : p.slot<0 && overlapsFace({anchors:p.anatomy},{anchors:anatomy}));
       if (!pick) { pick={slot,anatomy}; items.push(pick); }
+      if (pin.edit.removed) {
+        const time=moments[index].time;
+        if (!pick.removal || Math.abs(pin.at.time-time)<Math.abs(pick.removal.at.time-time)) pick.removal=pin;
+        return;
+      }
       if (pin.edit.frameIndex===index) {
         pick.exact=pin;
         return;
@@ -945,7 +1021,13 @@
       for (const k of new Set([...Object.keys(a),...Object.keys(b)])) result[k]=blend(a[k]??1,b[k]??1,t);
       return result;
     }
-    const frames=picks.map((items,index)=>items.map(({exact,before,after,slot,anatomy})=>{
+    const frames=picks.map((items,index)=>items.map(({removal,exact,before,after,slot,anatomy})=>{
+      if (removal) {
+        const onPin=removal.edit.frameIndex===index;
+        const guide=onPin ? removal.edit.guideAnchors : anatomy;
+        return {edit:removal.edit,exact:onPin,slot,anatomy:guide,basis:guide,shadowedEditId:exact?.edit.editId,
+          subjectIndex:slot>=0 && slot<cache.subjects.length ? slot : removal.edit.subjectIndex};
+      }
       const left=(exact || before?.pin || after.pin), right=after?.pin;
       let edit=left.edit;
       if (!exact) {
@@ -955,7 +1037,9 @@
         const last=t>0 ? transferAnchors(right.basis,other.anchors,anatomy) : first;
         const anchors=Object.fromEntries(features.map(k=>[k,{x:blend(first[k].x,last[k].x,t),y:blend(first[k].y,last[k].y,t)}]));
         const rotation=edit.rotation || 0, turn=(((other.rotation||0)-rotation+540)%360)-180;
-        edit={...(t>.5 ? other : edit),editId:undefined,guideAnchors:anatomy,anchors,
+        const nearest=t>.5 ? right : left;
+        edit={...nearest.edit,editId:undefined,guideAnchors:anatomy,anchors,
+          hiddenFeatures:hiddenInView(nearest,moments[index].people[slot],anatomy,source.width,source.height),
           adjustments:settings(edit.adjustments,other.adjustments,t),baseSizes:settings(edit.baseSizes,other.baseSizes,t),
           rotation:rotation+t*turn};
       }
@@ -1001,7 +1085,8 @@
   async function previewEdits(source,index,edits,subjects,discoverFaces,signal) {
     const motion=tracker(source,subjects,discoverFaces);
     const frames=await preparePlacements(source,motion,edits,signal);
-    return {records:frameFaces(motion.cache,index),placements:frames[index] || []};
+    return {records:frameFaces(motion.cache,index),placements:frames[index] || [],
+      posterPlacements:frames[source.fitFrameIndex || 0] || []};
   }
 
   async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces,
@@ -1051,9 +1136,9 @@
       const edits = placements[index] || [];
       if (!corrections && faces.length) placements[index]=edits;
       const overrides = new Map(edits.filter(state => state.slot >= 0).map(state => [state.slot,state]));
-      const additions = edits.filter(state => state.slot < 0);
+      const additions = edits.filter(state => state.slot < 0 && !state.edit.removed);
       if (onFaceCount) {
-        const count = tracks.filter(t => t.visible).length + additions.length;
+        const count = tracks.filter((t,i) => t.visible && !overrides.get(i)?.edit.removed).length + additions.length;
         if (count > maxFaces) { maxFaces = count; onFaceCount(count); }
       }
       for (const {edit,basis,anatomy} of additions) {
@@ -1071,6 +1156,7 @@
         const registered = styles.get(i);
         const correction = overrides.get(i);
         const edit = correction?.edit;
+        if (edit?.removed) continue;
         const style = registered || (discover && i >= subjects.length &&
           (edit ? {look:edit.look ?? newFaceLook?.look, intensity:edit.intensity ?? newFaceLook?.intensity} : newFaceLook));
         if (!track.visible || !style?.look || !(style.intensity > 0)) continue;

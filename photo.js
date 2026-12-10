@@ -311,9 +311,9 @@
 
   // Work in a bounded luminance thumbnail. Exposure-relative thresholds keep
   // this fallback independent of palette, skin color and input resolution.
-  function animationPixels(source) {
+  function animationPixels(source, maxDimension = 216) {
     const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 216 / Math.max(source.width, source.height));
+    const scale = Math.min(1, maxDimension / Math.max(source.width, source.height));
     canvas.width = Math.max(1, Math.round(source.width * scale));
     canvas.height = Math.max(1, Math.round(source.height * scale));
     const ctx = canvas.getContext('2d', {willReadFrequently:true});
@@ -799,8 +799,8 @@
     }
   }
 
-  function drawingFaces(canvas, sparseHints = []) {
-    return window.ClownDrawing.fit(animationPixels(canvas), sparseHints);
+  function drawingFaces(canvas, sparseHints = [], maxDimension = 216) {
+    return window.ClownDrawing.fit(animationPixels(canvas, maxDimension), sparseHints);
   }
 
   async function animationFaces(canvas, signal, {search=false,rotation=0}={}) {

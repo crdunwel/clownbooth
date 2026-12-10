@@ -31,8 +31,9 @@
 
     function move(feature, x, y) {
       const gap = Math.min(1, width);
-      const min = keepEyeOrder && feature === 'rightEye' ? Math.min(width, points.leftEye.x + gap) : 0;
-      const max = keepEyeOrder && feature === 'leftEye' ? Math.max(0, points.rightEye.x - gap) : width;
+      const bothEyesVisible = !buttons.get('leftEye')?.hidden && !buttons.get('rightEye')?.hidden;
+      const min = keepEyeOrder && bothEyesVisible && feature === 'rightEye' ? Math.min(width, points.leftEye.x + gap) : 0;
+      const max = keepEyeOrder && bothEyesVisible && feature === 'leftEye' ? Math.max(0, points.rightEye.x - gap) : width;
       const start = initial[feature];
       const point = {
         x: clamp(x, start.x < 0 ? start.x : min, start.x > width ? start.x : max),
@@ -100,6 +101,7 @@
       let nearest = hit;
       let distance = Infinity;
       for (const button of buttons.values()) {
+        if (button.hidden) continue;
         const box = button.getBoundingClientRect();
         if (event.clientX < box.left || event.clientX > box.right ||
             event.clientY < box.top || event.clientY > box.bottom) continue;

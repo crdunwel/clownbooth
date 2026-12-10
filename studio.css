@@ -331,6 +331,9 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid var(--line);
   font: 650 .91rem var(--sans); cursor: pointer;
 }
+#fit-visibility { min-width: 44px; min-height: 42px; padding: 4px; font-size: .84rem; }
+#fit-size-tools:has(#fit-visibility:not([hidden])) #fit-size-feature { max-width: 8.5rem; }
+.size-control:has(:disabled) { opacity: .55; }
 .size-control { flex: 1; min-width: 44px; max-width: 340px; }
 .size-control > div { display: flex; justify-content: space-between; align-items: center; font-size: .77rem; font-weight: 650; }
 #fit-size-value { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -350,6 +353,8 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 .angle-buttons .ico { width: 16px; height: 16px; }
 #rotation-value { min-width: 3ch; font: 600 .76rem var(--sans); text-align: center; }
 #rotate-reset { border-left: 1px solid #d9d3c5; font-size: .74rem; font-weight: 650; }
+#fit-remove-face { color: var(--red); font-size: .8rem; }
+.restore-face { display: block; margin: 4px auto 0; min-height: 36px; }
 #fit-tools #fit-replace { margin-left: auto; font-size: .8rem; }
 #fitting.tools-open #fit-surface { width: min(100%, calc(clamp(110px, 100dvh - 320px, 500px) * var(--fit-aspect, 1))); }
 @media (max-width: 550px) {
@@ -357,6 +362,8 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   .refining .fit-bottom, .refining #fit-size-tools { gap: 10px; }
   .refining #fit-apply { min-width: 58px; padding: 6px 10px; }
   #fit-size-feature { font-size: .84rem; }
+  .refining #fit-size-tools:has(#fit-visibility:not([hidden])) { gap: 4px; }
+  #fit-size-tools:has(#fit-visibility:not([hidden])) #fit-size-feature { max-width: 45%; }
   #fit-tools { gap: 5px 10px; padding: 7px; }
 }
 @media (max-height: 520px) and (min-width: 551px) {

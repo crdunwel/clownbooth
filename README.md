@@ -2,13 +2,17 @@
 
 Upload a portrait, choose a clown look, and drag either eye, the nose, or the mouth to fine-tune it. The booth fits a 478-point face mesh to the photo. Moving the four controls reshapes the surrounding paint. On a side profile, the booth paints the visible features. If the crop only shows one eye, it can fit that eye and nearby cheek while leaving the hidden features clear. If a face cannot be measured, the booth uses the same four controls to fit a neutral mesh.
 
+In **Adjust placement**, tap an eye, the nose, or the mouth and choose **Hide** to leave that part unpainted. To bring it back, select the hidden part in the feature menu and choose **Show**. When placing points by hand, choose **Not visible** to skip a feature.
+
 In group photos, each detected face starts with its own look. Tap a face to edit its style, fit, and intensity. Choose **Save image** on mobile or **Download image** on desktop for a framed PNG, a transparent PNG sticker, or a looping GIF. **Live booth** applies makeup through the camera and takes three photos for a strip using a wink or the shutter button. All photo and video processing runs on your device.
 
 For GIFs and short videos, the booth samples the clip for a placement frame and prefers one where you can edit several faces together. As the clip plays, it looks for faces entering the shot, refits the paint after cuts and zooms, and skips frames without a recognizable face. Switch to single-person mode to follow just the selected face. GIF exports include the print border and keep the frame delays and loop count. **Download GIF** (or **Save GIF** on mobile) saves the animated preview. Larger GIFs are scaled to a 640-pixel working edge before framing.
 
 Upload an MP4, MOV, or WebM that your browser can play, up to 15 seconds long. The makeup follows the face, even if it appears after the opening frame. Choose **Download video** or **Save video**, then **MP4 video** to keep the original sound, or **Animated GIF** for a silent loop. MP4 exports run at up to 24 frames per second and GIFs at up to 12. MP4 export requires a supported browser video encoder.
 
-For a GIF or video, open **Adjust placement** and scrub the filmstrip to a moment. Tap a face to move its four points or use **Add face** to mark someone the booth missed. Moving a point or resizing a feature pins the fit at that moment. The correction carries to similar views of the same face earlier and later in the clip. Add another pin wherever the fit needs to change. Tap a diamond to revisit an exact edit.
+For a GIF or video, open **Adjust placement** and scrub the filmstrip to a moment. Tap a face to move its four points or use **Add face** to mark someone the booth missed. Moving a point or resizing a feature pins the fit at that moment. The correction carries to similar views of the same face earlier and later in the clip. Add another pin wherever the fit needs to change. Tap a diamond to revisit an exact edit. Hiding a feature also carries to similar views.
+
+If the booth mistakes something for a face, select it and choose **Adjust placement → Tools → Remove face**, then **Done**. On a clip, scrub to a moment where the unwanted face appears and select it there. Removal follows that detection through the clip. **Restore face** brings back the last face you removed, with its edits.
 
 On iPhone and iPad, open the image’s save options and choose **Save Image** or **Save Video** when offered. On Android, available photo apps depend on the installed share targets. The mobile preview also supports touching and holding the image or downloading the original file.
 

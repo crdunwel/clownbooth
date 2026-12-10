@@ -16,9 +16,9 @@ function anchors(x, y = 24, span = 12) {
 
 // Give each detected face a repeatable textured patch. The renderer reads these
 // pixels for cut detection, feature matching and tracking between measurements.
-function frame(background, people = []) {
-  const data = new Uint8ClampedArray(width*height*4);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+function frame(background, people = [], frameWidth = width) {
+  const data = new Uint8ClampedArray(frameWidth*height*4);
+  for (let y = 0; y < height; y++) for (let x = 0; x < frameWidth; x++) {
     let value = background;
     for (const person of people) {
       const dx = x-person.anchors.nose.x, dy = y-person.anchors.leftEye.y;
@@ -31,11 +31,11 @@ function frame(background, people = []) {
         }
       }
     }
-    const index = 4*(y*width+x);
+    const index = 4*(y*frameWidth+x);
     data[index] = data[index+1] = data[index+2] = value;
     data[index+3] = 255;
   }
-  return {width,height,data,people};
+  return {width:frameWidth,height,data,people};
 }
 
 function timeline(frames, options = {}) {
@@ -54,16 +54,17 @@ function subject(guide, changes = {}) {
   };
 }
 
-function createRenderer() {
+function createRenderer(drawingFaces) {
   let calls = 0, drawn = [];
   const window = {
     ClownMesh:{
       sameFace:(a,b) => Math.hypot(a.anchors.nose.x-b.anchors.nose.x,a.anchors.nose.y-b.anchors.nose.y) < 7,
       referenceFace:() => ({inferred:true})
     },
-    ClownPhoto:{async animationFaces(canvas) { calls++; return canvas.people; }},
+    ClownPhoto:{drawingFaces,async animationFaces(canvas) { calls++; return canvas.people; }},
     ClownPaint:{draw(ctx, points, look, intensity, sizes, geometry) {
-      drawn.push({points,look, mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
+      drawn.push({points,look, ...(sizes.inkLips && {inkLips:sizes.inkLips}), mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
+        hidden:Object.keys(sizes.hiddenFeatures || {}).filter(k=>sizes.hiddenFeatures[k]).sort(),
         eyes:[sizes.leftEyeOpacity,sizes.rightEyeOpacity],profile:sizes.profile,profileSpan:sizes.profileSpan,profileCheek:sizes.profileCheek,geometry});
     }}
   };
@@ -81,13 +82,14 @@ function createRenderer() {
   return {
     get calls() { return calls; },
     facesAt:window.ClownGifRender.facesAt, placementsAt:window.ClownGifRender.placementsAt,
-    async render(source, faces, options = {}) {
+    previewEdits:window.ClownGifRender.previewEdits,
+    async render(source, faces, options = {}, movie = false) {
       const counts = [], frames = [];
       const stream = window.ClownGifRender.renderFrames(source,{
         frame:source.poster, photoRect:{x:0,y:0,width,height}, faces,
         newFaceLook:{look:'new arrival',intensity:80}, onFaceCount:n => counts.push(n),
         signal:new AbortController().signal,...options
-      });
+      },movie);
       for await (const _ of stream) { frames.push(drawn); drawn = []; }
       return {counts,frames};
     }
@@ -310,4 +312,140 @@ test('an exact pin keeps its geometry and visible paint when a new export measur
   assert.equal(fixed.mouth,0);
   assert.equal(fixed.geometry,savedFace);
   assert.deepEqual(frames[2][0].eyes,[1,1]);
+});
+
+test('a hidden feature follows this wearer and a newer show pin restores it', async () => {
+  const engine=createRenderer(), shot=frame(20,[alice,bob]);
+  const source=timeline(Array(7).fill(shot)), faces=[subject(alice.anchors)];
+  const hide={frameIndex:1,slot:1,guideAnchors:bob.anchors,anchors:bob.anchors,hiddenFeatures:{rightEye:true,mouth:true,cheeks:true}};
+  const show={...hide,frameIndex:5,hiddenFeatures:{}};
+  const expected=[0,1,2].map(()=>['cheeks','mouth','rightEye']);
+  const seen=JSON.stringify([hide,show]);
+  for (const movie of [false,true]) {
+    const {frames}=await engine.render(source,faces,{momentEdits:[show,hide]},movie);
+    const bobMasks=frames.map(f=>f.find(face=>face.look==='new arrival').hidden);
+    assert.deepEqual(bobMasks.slice(0,3),expected);
+    assert.deepEqual(bobMasks.slice(4),[[],[],[]]);
+    assert.ok(frames.every(f=>f.find(face=>face.look==='poster look').hidden.length===0));
+  }
+  assert.equal(JSON.stringify([hide,show]),seen);
+});
+
+test('a feature hidden in a profile comes back in a frontal view including on independent export tracks', async () => {
+  const engine=createRenderer();
+  const profile={...alice,profile:true,leftEyeOpacity:1,rightEyeOpacity:0,noseOpacity:1,mouthOpacity:1};
+  const frontal={...alice,mesh:[{x:30,y:24,z:0}]};
+  const source=timeline([profile,profile,frontal].map(p=>frame(20,[p])));
+  const hide={frameIndex:0,slot:0,guideAnchors:alice.anchors,anchors:alice.anchors,
+    profile:true,leftEyeOpacity:1,rightEyeOpacity:0,hiddenFeatures:{rightEye:true}};
+  const {frames}=await engine.render(source,[subject(alice.anchors,profile)],{momentEdits:[hide]});
+  assert.deepEqual(frames.map(f=>f[0].hidden),[['rightEye'],['rightEye'],[]]);
+  const remeasured=timeline([alice,alice,alice].map(p=>frame(20,[p])));
+  const movie=await engine.render(remeasured,[subject(alice.anchors)],{momentEdits:[hide]},true);
+  assert.deepEqual(movie.frames.map(f=>f[0].hidden),[['rightEye'],[],[]]);
+});
+
+test('removing a detection keeps its corrections for undo and keeps the other wearer painted', async () => {
+  const engine=createRenderer(), profile={...alice,profile:true,leftEyeOpacity:1,rightEyeOpacity:0};
+  const shot=frame(20,[alice,bob]), otherScene=frame(190,[{...alice,texture:4},bob]);
+  const source=timeline([shot,shot,frame(20,[profile,bob]),frame(240),shot,otherScene]);
+  const faces=[subject(alice.anchors)];
+  const pin={frameIndex:1,editId:12,slot:0,subjectIndex:0,guideAnchors:alice.anchors,anchors:alice.anchors,
+    adjustments:{nose:1.4},hiddenFeatures:{mouth:true}};
+  const remove={...pin,editId:13,removed:true};
+  const keep={frameIndex:0,editId:14,slot:1,guideAnchors:bob.anchors,anchors:bob.anchors,adjustments:{nose:.7}};
+  for (const momentEdits of [[pin,remove,keep],[remove,keep,pin]]) {
+    const {frames,counts}=await engine.render(source,faces,{momentEdits});
+    for (const i of [0,1,2,4]) {
+      assert.equal(frames[i].length,1,'one wearer on frame '+i);
+      assert.equal(frames[i][0].points.nose.x,bob.anchors.nose.x);
+      const removal=engine.placementsAt(source,i).find(p=>p.edit.removed);
+      assert.equal(removal.edit.editId,13);
+      assert.equal(removal.exact,i===1);
+      if (i===1) assert.equal(removal.shadowedEditId,12);
+    }
+    assert.equal(frames[0][0].noseSize,.7);
+    assert.equal(frames[3].length,0);
+    assert.equal(frames[5].length,2,'a new person at the same coordinates after a cut stays painted');
+    assert.deepEqual(counts,[1,2]);
+  }
+  const undo=await engine.render(source,faces,{momentEdits:[pin,keep]});
+  assert.equal(undo.frames[1].find(f=>f.look==='poster look').noseSize,1.4);
+  assert.deepEqual(undo.frames[1].find(f=>f.look==='poster look').hidden,['mouth']);
+});
+
+test('removing the only detection allows an empty picture and a different face can still appear', async () => {
+  const engine=createRenderer();
+  const source=timeline([frame(20,[alice]),frame(20,[alice]),frame(200),frame(200,[bob])]);
+  const remove={frameIndex:0,guideAnchors:alice.anchors,anchors:alice.anchors,removed:true};
+  const result=await engine.render(source,[subject(alice.anchors)],{momentEdits:[remove]});
+  assert.deepEqual(result.frames.map(f=>f.length),[0,0,0,1]);
+  assert.deepEqual(result.counts,[1]);
+});
+
+test('a shallow turn in a four-point illustration can uncover one eye while keeping other edits', async () => {
+  const engine=createRenderer();
+  const guide={...alice.anchors,nose:{...alice.anchors.nose,x:alice.anchors.nose.x+2}};
+  const turned={...alice,anchors:guide};
+  const source=timeline([turned,turned,alice].map(p=>frame(20,[p])));
+  const pin={frameIndex:0,guideAnchors:guide,anchors:guide,hiddenFeatures:{leftEye:true,cheeks:true}};
+  const {frames}=await engine.render(source,[subject(guide)],{momentEdits:[pin]});
+  assert.deepEqual(frames.map(f=>f[0].hidden),[['cheeks','leftEye'],['cheeks','leftEye'],['cheeks']]);
+});
+
+test('removing a manually added face also covers tracked copies and undo keeps its original placement', async () => {
+  const engine=createRenderer(), inputs=[0,1,2,3].map(()=>frame(20,[alice,bob]));
+  // The detector only sees Bob later. Before then his added pin creates the track.
+  inputs[0].people=inputs[1].people=[alice];
+  const source=timeline(inputs,{fitFrameIndex:2}), faces=[subject(alice.anchors)];
+  const pin={frameIndex:1,editId:30,added:true,guideAnchors:bob.anchors,anchors:bob.anchors};
+  const removed={...pin,editId:31,removed:true};
+  const moments=[pin,removed];
+  const {frames}=await engine.render(source,faces,{momentEdits:moments});
+  assert.deepEqual(frames.map(f=>f.length),[1,1,1,1]);
+  assert.ok(frames.every(f=>f[0].points.nose.x===alice.anchors.nose.x));
+  const preview=await engine.previewEdits(source,1,moments,faces,true,new AbortController().signal);
+  assert.equal(preview.placements.find(p=>p.edit.removed).shadowedEditId,30);
+  assert.ok(preview.posterPlacements.some(p=>p.slot>=0 && p.edit.editId===31),'later detector record belongs to the removed face');
+  const undo=await engine.render(source,faces,{momentEdits:[pin]});
+  assert.equal(undo.frames[1].length,2);
+  assert.deepEqual(undo.frames[1].find(f=>f.look==='new arrival').points,bob.anchors);
+});
+
+
+test('a wrong first angle that gets a fresh slot still belongs to the same wearer', async () => {
+  const engine=createRenderer();
+  const entrant={...bob,speckled:true};
+  const wrong={...entrant,anchors:{
+    leftEye:{x:89,y:35},rightEye:{x:89,y:23},nose:{x:85,y:28},mouth:{x:84,y:36}
+  }};
+  const inputs=[frame(20),frame(20,[alice]),...Array.from({length:4},()=>frame(20,[alice,entrant])),frame(180)];
+  inputs[2].people=[alice,wrong];
+  const source=timeline(inputs,{fitFrameIndex:3});
+  const faces=[subject(alice.anchors),subject(bob.anchors)];
+  const pin={frameIndex:4,slot:1,subjectIndex:1,guideAnchors:bob.anchors,anchors:bob.anchors,removed:true};
+  const hidden=await engine.render(source,faces,{momentEdits:[pin]});
+  assert.deepEqual(hidden.frames.map(f=>f.length),[0,1,1,1,1,1,0]);
+  assert.ok(hidden.frames.flat().every(f=>f.points.nose.x<50));
+});
+
+test('a sparse drawn face can recover a broken lip contour from current pixels without carrying it over a cut',async () => {
+  const oldContour=[[{x:-.4,y:0},{x:0,y:.1},{x:.4,y:0}]];
+  const freshContour=[[{x:-.5,y:0},{x:0,y:.18},{x:.5,y:0}]];
+  const illustrated={...alice,inkLips:oldContour}, other={...bob, anchors:anchors(158)};
+  const frames=[frame(18,[illustrated,other],224),frame(18,[aliceMoving,other],224),
+    frame(240,[aliceMoving,other],224)];
+  const detailed=[];
+  const engine=createRenderer((canvas,hints,resolution)=>{
+    if (resolution!==320) return hints;
+    detailed.push(canvas);
+    return hints.map(f=>f===aliceMoving ? {...f,inkLips:freshContour} : f);
+  });
+  const result=await engine.render(timeline(frames,{width:224}),[subject(alice.anchors),subject(other.anchors)]);
+  assert.deepEqual(detailed,[frames[1]],'a single retry is sufficient for the frame');
+  const mouthAt=(frame,x)=>frame.find(draw=>Math.abs(draw.points.nose.x-x)<1)?.inkLips;
+  assert.deepEqual(mouthAt(result.frames[0],30),oldContour);
+  assert.deepEqual(mouthAt(result.frames[1],35),freshContour);
+  assert.equal(mouthAt(result.frames[1],158),undefined);
+  assert.equal(mouthAt(result.frames[2],35),undefined);
 });

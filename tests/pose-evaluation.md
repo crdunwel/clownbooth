@@ -63,3 +63,24 @@ To compare locally, run the pose evaluator once with each command below and repe
 node tests/evaluate-poses.cjs /path/to/extracted-dataset
 node tests/evaluate-poses.cjs /path/to/extracted-dataset --compound
 ```
+
+## Review every frame of an animated GIF
+
+Build the offline edition, then pass the original GIF and a fresh output directory to the review runner. It uploads the file in offline Chromium, lets the default makeup finish, and clicks **Download GIF**. Supply a local Playwright installation as for the pose evaluator.
+
+```sh
+npm run build
+node tests/evaluate-gif.cjs /path/to/original-cartoon.gif /tmp/clownbooth-cartoon-review
+```
+
+`painted.gif` is the downloaded animation. Each numbered JPEG pairs the source with the painted image at the same frame and scale. Captions use one-based frame numbers and elapsed seconds. `frames.json` uses zero-based indices and records the time, delay, and list of paint calls for every frame. Each call includes the look, the four anchors in working-image pixels, feature opacities, and whether the painter received measured eye or lip contours. A paint call records a proposed face. Inspect the pictures to judge whether the marks reached the intended features.
+
+Run the same command into a second directory after a tracking change. The JSON includes SHA-256 hashes for the input, offline build, and downloaded result so two reviews can be compared. Keep the source media and review outputs outside the repository.
+
+Check the reviewed scene labels for the original 185-frame cartoon with the following command.
+
+```sh
+node tests/check-cartoon-gif.cjs /tmp/clownbooth-cartoon-review/frames.json
+```
+
+The checker verifies the source hash and the decoded export length. It expects one painted portrait on frames 1–8, two separated faces on 26–29, the right character’s measured lip contour on 34–38, eyes alone on 74–102, an unpainted ticker cutaway on 103–130, and a painted mouth alone on 131–185. It checks visible anchors against the image bounds, allowing the exiting character’s far-left eye to leave the image. The first and last slivers of a character during a pan have ambiguous visibility. Use the sheets to review those transitions, style continuity, and lip placement. These labels are local evaluation data.

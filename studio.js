@@ -38,6 +38,7 @@
   let activeFace = null;
   let moment = null;
   let newFace = null; // Committed only when the placement dialog is confirmed.
+  let pendingStillRemoval = null;
   let printImageRect = null;
   const targets = el('face-targets');
   let look = 'classic';
@@ -61,6 +62,7 @@
   let draftBaseSizes = {};
   let replaceProfile = false;
   let draftAdjustments = {};
+  let draftHiddenFeatures = {};
   let fitFrame = 0;
   let placementTrigger = null;
   let tapSearch = null;
@@ -95,7 +97,7 @@
   }
 
   function facesInView() {
-    return current.group ? current.faces : [activeFace];
+    return (current.group ? current.faces : [activeFace]).filter(face => !face.removed);
   }
 
   function renderPortrait(canvas, anchors, baseSizes = activeFace.baseSizes, adjustments = activeFace.adjustments, showBody = current.useBodyArt) {
@@ -111,9 +113,10 @@
       window.ClownBodyArt.draw(ctx, current.bodyPose, wearer.look, wearer.intensity / 100);
     }
     const pending = canvas === fitPhoto ? newFace : null;
-    const showEditedPoster = canvas === photo && after && current.useFacePaint && current.momentEdits?.length;
+    const hasPosterEdits = canvas === photo && current.useFacePaint && current.momentEdits?.length;
     let editedPoster;
-    if (showEditedPoster) {
+    if (canvas === photo) current.posterSubjects = null;
+    if (hasPosterEdits) {
       const index = current.animation.fitFrameIndex || 0;
       const subject = current.faces.indexOf(activeFace);
       const inView = entry => current.modeOverride !== false || entry.subjectIndex === subject;
@@ -123,7 +126,9 @@
       const cached = current.posterFit;
       const placements = cached?.edits === current.momentEdits && cached.mode === current.modeOverride &&
         (current.modeOverride !== false || cached.subject === subject) ? cached.placements : [];
-      editedPoster = applyMomentPlacements(faces,placements,pins);
+      const visible = applyMomentPlacements(faces,placements,pins);
+      current.posterSubjects = new Set(visible.map(face => face.subjectIndex));
+      if (after) editedPoster = visible;
     }
     if (anchors || pending || scene || editedPoster) {
       // Keep the already-painted people visible while the new face is being marked.
@@ -133,11 +138,13 @@
       if (pending && anchors) faces.push(pending);
       for (let i = faces.length - 1; i >= 0; i--) {
         const face = faces[i];
+        if (canvas === fitPhoto && face === pendingStillRemoval) continue;
         const selected = Boolean(anchors) && face === subject;
         const base = selected ? baseSizes : face.baseSizes;
         const edits = selected ? adjustments : face.adjustments;
         const newPlacement = canvas === fitPhoto && selected && replaceProfile;
         const sizes = newPlacement ? {} : featureVisibility(face);
+        sizes.hiddenFeatures = canvas === fitPhoto && selected ? draftHiddenFeatures : face.hiddenFeatures;
         for (const feature of [...featureNames, 'cheeks']) {
           sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
         }
@@ -367,7 +374,7 @@
   }
 
   function hasFaceFit() {
-    return current.isSample || activeFace.detected || activeFace.manuallyPlaced;
+    return !activeFace.removed && (current.isSample || activeFace.detected || activeFace.manuallyPlaced);
   }
 
   function originalPrint() {
@@ -379,12 +386,13 @@
     const showFace = after && current.useFacePaint && hasFaceFit();
     renderPortrait(photo, showFace ? turnAnchors(activeFace.anchors, activeFace.rotation) : null,
       activeFace.baseSizes, activeFace.adjustments, after && current.useBodyArt);
-    const label = originalPrint() ? 'The Original' : current.useFacePaint && current.group && current.faces.length > 1 ? 'The Whole Circus' :
+    const label = originalPrint() ? 'The Original' : current.useFacePaint && current.group && facesInView().length > 1 ? 'The Whole Circus' :
       styles[current.useBodyArt ? bodyWearer().look : look];
     framePrint(label);
     print.hidden = false;
     el('sample-print').hidden = true;
     updateFaceTargets();
+    if (current.group && current.animation) updateGroupHint(!gifPreview.hidden);
     el('caption').textContent = label;
     print.setAttribute('aria-label', label + ', ' + current.name + '. ' + el('print-credit').textContent);
     prepareGif();
@@ -431,6 +439,7 @@
     const faces = (detectedFaces.length ? detectedFaces : [{anchors}]).map((result, i) =>
       createFace(result, i, detected, i === 0 ? baseSizes : window.ClownPhoto.measureSizes(source, result.anchors)));
     newFace = null;
+    pendingStillRemoval = null;
     clearGifJob();
     const bodyOnly = bodyArtEnabled && Boolean(bodyPose && !detected);
     current = {source, name, isSample, detected, pickedLook:false, faces, group:faces.length > 1, animation,
@@ -446,11 +455,21 @@
     refreshGroupControls();
   }
 
+  function selectRegisteredFace(face) {
+    activeFace = face;
+    look = face.look;
+    el('amount').value = face.intensity;
+    syncAmount();
+    displayLook();
+  }
+
   function refreshGroupControls() {
     el('photo-mode-controls').hidden = current.isSample;
     el('photo-mode').setAttribute('aria-checked', String(current.group));
     el('photo-mode').title = current.group ? 'Group photo · Switch to the selected face only' : 'Single photo · Switch to group';
-    el('add-face').hidden = !current.group;
+    const hasRemovals = current.removedFaces?.length || current.momentEdits?.some(edit => edit.removed);
+    el('add-face').hidden = !current.group && !activeFace.removed && !(current.animation && hasRemovals);
+    el('undo-face-removal').hidden = !hasRemovals;
     el('group-hint').hidden = !current.group;
     targets.replaceChildren();
     targets.hidden = !current.group || !hasFaceFit();
@@ -465,11 +484,7 @@
       button.append(number);
       button.addEventListener('click', () => {
         if (el('preview').getAttribute('aria-busy') === 'true') return;
-        activeFace = face;
-        look = face.look;
-        el('amount').value = face.intensity;
-        syncAmount();
-        displayLook();
+        selectRegisteredFace(face);
         compare(true);
       });
       targets.append(button);
@@ -494,18 +509,21 @@
       portrait.groupScanned = true;
       let changed = false;
       for (const result of window.ClownPhoto.profileFacesFromMesh(results, portrait.source.width, portrait.source.height)) {
-        if (hasFaceFit() && portrait.faces.some(face =>
-          window.ClownMesh.sameFace({anchors:face.guideAnchors}, result) || window.ClownMesh.sameFace(face, result))) continue;
+        // Remember dismissed detections when group mode runs a second pass.
+        if (portrait.faces.some(face => (face.removed || face.detected || face.manuallyPlaced) &&
+          (window.ClownMesh.sameFace({anchors:face.guideAnchors}, result) || window.ClownMesh.sameFace(face, result)))) continue;
         changed = true;
         const size = window.ClownPhoto.measureSizes(portrait.source, result.anchors);
-        if (!hasFaceFit()) {
+        if (!hasFaceFit() && !activeFace.removed) {
           // Replace the unpainted estimate, keeping the user's chosen style.
           Object.assign(activeFace, {anchors:result.anchors, guideAnchors:result.anchors,
             geometry:result, ...featureVisibility(result), baseSizes:size, detected:true});
           portrait.detected = true;
           if (portrait.animation) portrait.animation.fitDetected = true;
         } else {
-          portrait.faces.push(createFace(result, portrait.faces.length, true, size));
+          const face = createFace(result, portrait.faces.length, true, size);
+          portrait.faces.push(face);
+          if (activeFace.removed) selectRegisteredFace(face);
         }
       }
       if (changed) {
@@ -528,13 +546,15 @@
     stopGroupSearch();
     current.group = !current.group;
     current.modeOverride = current.group;
+    const next = current.group && activeFace.removed && current.faces.find(face => !face.removed);
+    if (next) selectRegisteredFace(next);
     refreshGroupControls();
     compare(after);
-    if (current.group && current.faces.length === 1 && !current.groupScanned) findGroupFaces(current);
+    if (current.group && facesInView().length <= 1 && !current.groupScanned) findGroupFaces(current);
   });
 
   el('add-face').addEventListener('click', event => {
-    if (!current?.group || fitDialog.open) return;
+    if (!current || el('add-face').hidden || fitDialog.open) return;
     openPlacement(event.detail === 0, el('add-face'));
   });
 
@@ -548,8 +568,12 @@
     targets.style.width = print.clientWidth + 'px';
     targets.style.height = print.clientHeight + 'px';
     const r = printImageRect;
+    let number = 0;
     current.faces.forEach((face, i) => {
       const button = targets.children[i];
+      button.hidden = !!face.removed || (current.posterSubjects != null && !current.posterSubjects.has(i));
+      if (button.hidden) return;
+      button.firstChild.textContent = ++number;
       const a = face.anchors;
       const span = Math.max(8, Math.hypot(a.rightEye.x - a.leftEye.x, a.rightEye.y - a.leftEye.y));
       const x = (a.leftEye.x + a.rightEye.x + a.nose.x) / 3;
@@ -558,7 +582,7 @@
       button.style.top = 100 * (r.y + y / photo.height * r.height) / print.height + '%';
       button.style.width = 100 * span * 1.9 * r.width / (photo.width * print.width) + '%';
       button.style.height = 100 * span * 2.1 * r.height / (photo.height * print.height) + '%';
-      button.setAttribute('aria-label', 'Edit face ' + (i + 1) + ', ' + styles[face.look]);
+      button.setAttribute('aria-label', 'Edit face ' + number + ', ' + styles[face.look]);
       button.setAttribute('aria-pressed', String(face === activeFace));
     });
   }
@@ -807,11 +831,14 @@
   el('after').addEventListener('click', () => compare(true));
   function updateGroupHint(playing) {
     let hint;
+    const faces = facesInView().filter(face => !current.posterSubjects || current.posterSubjects.has(current.faces.indexOf(face)));
     if (current.groupSearch) hint = 'Looking for smaller faces…';
     else if (current.animationMaxFaces > current.faces.length) hint = 'Open Adjust placement to edit faces at other moments.';
-    else if (!hasFaceFit()) hint = 'Choose Add face to mark the first person.';
-    else if (current.faces.length === 1) hint = 'One face marked. Use Add face for anyone missing.';
-    else hint = 'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' + current.faces.length +
+    else if (!faces.length || !hasFaceFit()) hint = current.animation ? 'Open Adjust placement to choose a moment or add a face.' :
+      'Choose Add face to mark the first person.';
+    else if (faces.length === 1) hint = 'One face marked. Use Add face for anyone missing.';
+    else if (!faces.includes(activeFace)) hint = 'Tap a face to switch.';
+    else hint = 'Editing face ' + (faces.indexOf(activeFace) + 1) + ' of ' + faces.length +
       (playing ? ' · Open Adjust placement to choose a moment.' : ' · Tap a face to switch.');
     if (el('group-hint').textContent !== hint) el('group-hint').textContent = hint;
   }
@@ -863,14 +890,15 @@
       if (!await portraitReady() || id !== loadId || document.querySelector('dialog[open]')) return;
       const firstPick = !current.pickedLook;
       current.pickedLook = true;
-      look = activeFace.look = card.dataset.look;
+      look = card.dataset.look;
+      if (!activeFace.removed) activeFace.look = look;
       displayLook();
       compare(true);
       if (!current.useFacePaint) return;
       if (firstPick) openPlacement(event.detail === 0, card);
       else {
         el('place').classList.add('fit-suggested');
-        el('placement-tip').textContent = styles[look] + ' uses your current fit.';
+        el('placement-tip').textContent = activeFace.removed ? 'Add a face to use this look.' : styles[look] + ' uses your current fit.';
       }
     });
   }
@@ -885,7 +913,7 @@
   }
   syncAmount();
   el('amount').addEventListener('input', () => {
-    if (activeFace) activeFace.intensity = el('amount').valueAsNumber;
+    if (activeFace && !activeFace.removed) activeFace.intensity = el('amount').valueAsNumber;
     syncAmount();
     compare(true);
   });
@@ -932,15 +960,46 @@
       dot.style.top = 100 * point.y / photo.height + '%';
       el('fit-marks').append(dot);
     };
-    selectedPoints.forEach(point => addMark(point, false));
+    for (const point of selectedPoints) if (point) addMark(point, false);
     if (showCursor) {
       addMark(cursor, true);
       fitView.reveal(cursor.x / photo.width, cursor.y / photo.height);
     }
   }
 
+  function completeGuide(guide, marks) {
+    // Fit the guide's angle and scale to the visible marks so an absent point
+    // can still support the other paint and can be restored later.
+    const result = {...guide};
+    const placed = featureNames.filter((name, i) => marks[i]);
+    if (!placed.length) return result;
+    featureNames.forEach((name, i) => { if (marks[i]) result[name] = marks[i]; });
+    if (placed.length === featureNames.length) return result;
+    const center = points => ({
+      x:placed.reduce((sum, name) => sum + points[name].x, 0) / placed.length,
+      y:placed.reduce((sum, name) => sum + points[name].y, 0) / placed.length
+    });
+    const a = center(guide), b = center(result);
+    let dot = 0, cross = 0, length = 0;
+    for (const name of placed) {
+      const x = guide[name].x - a.x, y = guide[name].y - a.y;
+      const u = result[name].x - b.x, v = result[name].y - b.y;
+      dot += x*u + y*v;
+      cross += x*v - y*u;
+      length += x*x + y*y;
+    }
+    const valid = length > .001 && Math.hypot(dot,cross) > .001;
+    const cos = valid ? dot / length : 1, sin = valid ? cross / length : 0;
+    featureNames.forEach((name, i) => {
+      if (marks[i]) return;
+      const x = guide[name].x - a.x, y = guide[name].y - a.y;
+      result[name] = {x:b.x + cos*x - sin*y, y:b.y + sin*x + cos*y};
+    });
+    return result;
+  }
+
   function mark(point) {
-    if (selectedPoints.length === 1 && (point.x <= selectedPoints[0].x || Math.hypot(point.x - selectedPoints[0].x, point.y - selectedPoints[0].y) < 2)) {
+    if (selectedPoints.length === 1 && point && selectedPoints[0] && (point.x <= selectedPoints[0].x || Math.hypot(point.x - selectedPoints[0].x, point.y - selectedPoints[0].y) < 2)) {
       el('fit-prompt').textContent = 'Mark the other eye, to the right of your first point.';
       return;
     }
@@ -950,8 +1009,13 @@
       updateFit();
       return;
     }
-    const anchors = Object.fromEntries(featureNames.map((name, i) => [name, selectedPoints[i]]));
-    // Four newly marked features supersede any automatic profile occlusion.
+    const guide = (newFace || moment?.face || activeFace).guideAnchors;
+    const anchors = completeGuide(guide, selectedPoints);
+    featureNames.forEach((name, i) => {
+      if (selectedPoints[i]) delete draftHiddenFeatures[name];
+      else draftHiddenFeatures[name] = true;
+    });
+    // The manual guide now defines which features are visible.
     replaceProfile = Boolean((newFace || moment?.face || activeFace).profile);
     draftBaseSizes = window.ClownPhoto.measureSizes(moment?.source || current.source, anchors);
     markMomentDirty();
@@ -985,17 +1049,48 @@
   const fitView = window.ClownFitZoom(el('fit-surface'), el('fit-content'), handles.cancelDrag);
 
   function chooseSizeFeature(feature) {
+    const visibility = el('fit-visibility');
+    for (const option of sizeFeature.options) {
+      const name = option.dataset.label ||= option.text;
+      option.text = name + (draftHiddenFeatures[option.value] ? ' (hidden)' : '');
+    }
     sizeFeature.value = feature;
+    const label = sizeFeature.selectedOptions[0].dataset.label;
+    const hidden = Boolean(draftHiddenFeatures[feature]);
+    visibility.hidden = feature === 'all';
+    visibility.textContent = hidden ? 'Show' : 'Hide';
+    visibility.setAttribute('aria-label', visibility.textContent + ' ' + label.toLowerCase());
+    sizeSlider.disabled = hidden;
     const percent = Math.round((draftAdjustments[feature] ?? 1) * 100);
     sizeSlider.value = percent;
-    sizeSlider.setAttribute('aria-label', sizeFeature.selectedOptions[0].text + ' size');
+    sizeSlider.setAttribute('aria-label', label + ' size');
     sizeSlider.setAttribute('aria-valuetext', percent + '%');
     el('fit-size-value').value = percent + '%';
-    for (const dot of el('fit-handles').children) dot.classList.toggle('selected', dot.dataset.feature === feature);
+    for (const dot of el('fit-handles').children) {
+      dot.hidden = Boolean(draftHiddenFeatures[dot.dataset.feature]);
+      dot.classList.toggle('selected', dot.dataset.feature === feature);
+    }
   }
 
   el('fit-handles').addEventListener('focusin', event => {
     if (event.target.dataset.feature) chooseSizeFeature(event.target.dataset.feature);
+  });
+  function toggleFeature(feature) {
+    if (!draftAnchors || moment?.loading || feature === 'all') return;
+    if (draftHiddenFeatures[feature]) delete draftHiddenFeatures[feature];
+    else draftHiddenFeatures[feature] = true;
+    markMomentDirty();
+    chooseSizeFeature(feature);
+    queueFitDraw();
+  }
+  el('fit-visibility').addEventListener('click', () => toggleFeature(sizeFeature.value));
+  el('fit-handles').addEventListener('keydown', event => {
+    const feature = event.target.dataset.feature;
+    if (!feature || moment?.loading || !['Delete', 'Backspace'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleFeature(feature);
+    el('fit-visibility').focus({preventScroll:true});
   });
   sizeFeature.addEventListener('change', () => chooseSizeFeature(sizeFeature.value));
   sizeSlider.addEventListener('input', () => {
@@ -1035,6 +1130,8 @@
     }
     if (moment && picking && (moment.edits.length || moment.changed)) el('fit-apply').hidden = false;
     showTools(false);
+    el('fit-remove-face').hidden = !refining || !!newFace || !(moment ? moment.face : hasFaceFit());
+    el('fit-restore-face').hidden = !pendingStillRemoval && !(moment && momentPins(moment).some(edit => edit.removed));
     if (refining) el('fit-target-label').textContent = 'Makeup preview';
     el(refining ? 'tools-zoom' : 'guide-zoom').append(viewTools);
     surface.setAttribute('role', refining ? 'group' : 'button');
@@ -1100,6 +1197,7 @@
     newFace = createFace({anchors:(moment?.face || activeFace).anchors}, 0, false, {});
     draftAnchors = null;
     draftAdjustments = {};
+    draftHiddenFeatures = {};
     selectedPoints = [];
     cursor = {x:photo.width / 2, y:photo.height / 2};
     showCursor = keyboard;
@@ -1140,7 +1238,7 @@
     tapSearch = job;
     const portrait = current;
     const source = moment?.source || portrait.source;
-    const known = moment ? moment.faces.filter(face => face.detected || face.manuallyPlaced) : hasFaceFit() ? portrait.faces : [];
+    const known = moment ? moment.faces.filter(face => face.detected || face.manuallyPlaced) : portrait.faces.filter(face => !face.removed && (face.detected || face.manuallyPlaced || portrait.isSample));
     cursor = point;
     showCursor = true;
     drawFitMarks();
@@ -1230,7 +1328,7 @@
     const edit = {
       editId:face.editId || ++moment.nextId, frameIndex:moment.index, slot:face.slot, guideAnchors:guide,
       anchors:{...draftAnchors}, rotation:draftRotation, baseSizes:draftBaseSizes,
-      adjustments:{...draftAdjustments}, ...(face.customLook ? {look:face.customLook} : {}),
+      adjustments:{...draftAdjustments}, hiddenFeatures:{...draftHiddenFeatures}, ...(face.customLook ? {look:face.customLook} : {}),
       subjectIndex:face.subjectIndex ?? (current.modeOverride === false ? moment.initialSubject : undefined),
       added:Boolean(newFace || face.added), geometry:face.geometry, ...featureVisibility(face),
       replaceProfile:replaceProfile || face.replaceProfile
@@ -1291,12 +1389,19 @@
     moment.dirty = false;
     replaceProfile = false;
     if (!face) {
-      startFacePicker(keyboard);
-      el('moment-hint').textContent = 'No face found at this moment.';
+      if (moment.removalHere) {
+        draftAnchors = null;
+        showRemovalPreview();
+        el('moment-hint').textContent = 'Choose another moment or tap Done.';
+      } else {
+        startFacePicker(keyboard);
+        el('moment-hint').textContent = 'No face found at this moment.';
+      }
       return;
     }
     draftBaseSizes = face.baseSizes;
     draftAdjustments = {...face.adjustments};
+    draftHiddenFeatures = {...face.hiddenFeatures};
     const feature = moment.sizeFeature || 'all';
     startRefining(face.anchors,face.rotation);
     if (!sizeFeature.querySelector('[value="' + feature + '"]').disabled) chooseSizeFeature(feature);
@@ -1316,6 +1421,7 @@
         face.intensity = wearer.intensity;
         face.rotation = wearer.rotation;
         face.adjustments = {...wearer.adjustments};
+        face.hiddenFeatures = wearer.hiddenFeatures;
         face.anchors = window.ClownGifRender.fitPoints(wearer.guideAnchors,wearer.anchors,record.anchors,0);
       }
       face.subjectIndex = record.subjectIndex;
@@ -1327,7 +1433,14 @@
   function applyMomentPlacements(faces, placements, pins) {
     const visible = faces.filter(face => face.detected || face.manuallyPlaced);
     const applied = new Set();
-    for (const {edit,slot,subjectIndex,basis,anatomy,exact} of placements) {
+    const removals = [];
+    for (const {edit,slot,subjectIndex,basis,anatomy,exact,shadowedEditId} of placements) {
+      if (edit.removed) {
+        removals.push({slot,subjectIndex,anatomy,added:edit.added});
+        applied.add(edit.editId);
+        if (shadowedEditId != null) applied.add(shadowedEditId);
+        continue;
+      }
       const pin = exact && pins.find(pin => pin.editId === edit.editId);
       const fit = pin || edit;
       const at = slot < 0 ? -1 : visible.findIndex(face => (face.slot ?? face.subjectIndex) === slot);
@@ -1337,6 +1450,7 @@
         guideAnchors:pin ? pin.guideAnchors : anatomy,
         anchors:pin ? pin.anchors : window.ClownGifRender.fitPoints(basis,fit.anchors,anatomy,0),
         adjustments:fit.adjustments, baseSizes:fit.baseSizes, rotation:fit.rotation, added:fit.added,
+        hiddenFeatures:fit.hiddenFeatures ?? wearer?.hiddenFeatures,
         replaceProfile:fit.replaceProfile, manuallyPlaced:true, customLook:fit.look,
         look:wearer?.look || fit.look || current.faces[0].look,
         intensity:wearer?.intensity ?? fit.intensity ?? current.faces[0].intensity};
@@ -1348,7 +1462,18 @@
       if (at < 0) visible.push(face);
       else visible[at] = face;
     }
-    return mergeMomentEdits(visible,pins.filter(pin => !applied.has(pin.editId)));
+    const pending = pins.filter(pin => !applied.has(pin.editId));
+    // The paused poster can draw before the tracking pass finishes. Honor an
+    // exact-frame removal even when there is no cached placement for it yet.
+    for (const pin of pending.filter(pin => pin.removed)) {
+      removals.push({slot:pin.slot,subjectIndex:pin.subjectIndex,anatomy:pin.guideAnchors,added:pin.added});
+    }
+    return mergeMomentEdits(visible,pending.filter(pin => !pin.removed)).filter(face =>
+      !removals.some(({slot,subjectIndex,anatomy,added}) => {
+        if (slot >= 0) return (face.slot ?? face.subjectIndex) === slot;
+        if (!added && subjectIndex != null) return face.subjectIndex === subjectIndex;
+        return window.ClownMesh.sameFace({anchors:face.guideAnchors},{anchors:anatomy});
+      }));
   }
 
   function displayMoment(session,index,canvas,faces,keyboard,placements = []) {
@@ -1358,6 +1483,7 @@
     const visible = applyMomentPlacements(faces,placements,edits);
     session.faces = current.modeOverride === false ? visible.filter(f => f.subjectIndex === session.initialSubject) : visible;
     session.source = canvas;
+    session.removalHere = placements.some(entry => entry.edit.removed) || edits.some(edit => edit.removed);
     session.index = index;
     session.loading = false;
     fitDialog.classList.remove('moment-loading');
@@ -1366,7 +1492,7 @@
     const saved = current.lastMoment === index && session.faces.find(f => f.editId && f.editId === current.lastMomentFace);
     const sameSlot = previousFace?.slot >= 0 && session.faces.find(face => face.slot === previousFace.slot);
     chooseMomentFace(saved || sameSlot || session.faces.find(f => f.subjectIndex === selected) || session.faces[0],keyboard);
-    if (session.addRequested && session.faces.length) startFacePicker(keyboard);
+    if (session.addRequested && !newFace) startFacePicker(keyboard);
     session.addRequested = false;
   }
 
@@ -1389,6 +1515,8 @@
         signal.throwIfAborted();
         faces = momentObservations(canvas,resolved.records);
         placements = resolved.placements;
+        session.posterFit = {edits:session.edits, mode:portrait.modeOverride,
+          subject:session.initialSubject, placements:resolved.posterPlacements};
       } else if (index === reference) faces = poster();
       else {
         let raw = window.ClownGifRender.facesAt(clip,index) ?? rawByFrame.get(index);
@@ -1472,6 +1600,7 @@
     if (document.querySelector('dialog[open]')) return;
     stopGroupSearch();
     newFace = null;
+    pendingStillRemoval = null;
     replaceProfile = false;
     placementTrigger = trigger;
     // Establish the return target even in browsers that don't focus clicked buttons.
@@ -1486,6 +1615,7 @@
     const subject = newFace || moment?.face || activeFace;
     draftBaseSizes = subject.baseSizes;
     draftAdjustments = { ...subject.adjustments };
+    draftHiddenFeatures = {...subject.hiddenFeatures};
     fitDialog.showModal();
     if (current.animation) {
       suspendPreview();
@@ -1495,7 +1625,7 @@
       openMomentEditor(keyboard, trigger === el('add-face'));
       return;
     }
-    if (trigger === el('add-face')) {
+    if (trigger === el('add-face') || activeFace.removed) {
       startFacePicker(keyboard);
     } else if (hasFaceFit()) {
       startRefining(activeFace.anchors, activeFace.rotation);
@@ -1508,7 +1638,7 @@
   });
   const clamp = (value, max) => Math.max(0, Math.min(max, value));
   el('fit-surface').addEventListener('click', event => {
-    if (moment?.loading) return;
+    if (moment?.loading || pendingStillRemoval || (moment && !moment.face && !newFace)) return;
     if (draftAnchors) {
       if (event.target === fitPhoto && !el('fit-tools').hidden) setRotation(draftRotation + 5);
       return;
@@ -1523,7 +1653,7 @@
     else mark(point);
   });
   el('fit-surface').addEventListener('keydown', event => {
-    if (draftAnchors || moment?.loading) return;
+    if (draftAnchors || moment?.loading || (moment && !moment.face && !newFace)) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       showCursor = true;
@@ -1546,6 +1676,12 @@
     updateFit();
     el('fit-surface').focus({ preventScroll: true });
   });
+  el('fit-absent').addEventListener('click', event => {
+    if (moment?.loading) return;
+    showCursor = event.detail === 0;
+    mark(null);
+    if (!draftAnchors) el('fit-surface').focus({preventScroll:true});
+  });
   el('fit-use-current').addEventListener('click', () => {
     const face = moment?.face || activeFace;
     draftBaseSizes = face.baseSizes;
@@ -1554,11 +1690,94 @@
   el('fit-manual').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-repick').addEventListener('click', event => startFacePicker(event.detail === 0));
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
+  function showRemovalPreview() {
+    setFitMode('refine');
+    if (moment) showMomentTargets();
+    handles.hide();
+    for (const id of ['drag-instructions','fit-tools-toggle','fit-size-tools']) el(id).hidden = true;
+    el('fit-surface').setAttribute('aria-label','Preview with face removed');
+    el('fit-surface').removeAttribute('aria-describedby');
+    fitView.reset();
+    renderPortrait(fitPhoto,draftAnchors);
+    el('fit-title').textContent = 'Face removed';
+    if (document.activeElement !== el('moment-position')) el('fit-title').focus({preventScroll:true});
+  }
+
+  function refreshMomentAfterRemoval() {
+    moment.changed = true;
+    moment.dirty = false;
+    moment.rail.pins(momentPins(moment));
+    moment.rail.select(moment.index, true);
+  }
+
+  el('fit-remove-face').addEventListener('click', () => {
+    if (newFace || !draftAnchors || moment?.loading) return;
+    if (moment) {
+      stashMoment();
+      const face = moment.face;
+      if (!face) return;
+      // Store a separate removal so undo can uncover existing placement pins.
+      moment.edits = [...moment.edits, {
+        editId:++moment.nextId, removed:true, frameIndex:moment.index, slot:face.slot,
+        subjectIndex:face.subjectIndex ?? (current.modeOverride === false ? moment.initialSubject : undefined),
+        guideAnchors:face.guideAnchors, anchors:face.anchors, added:face.added,
+        ...featureVisibility(face)
+      }];
+      refreshMomentAfterRemoval();
+      return;
+    }
+    pendingStillRemoval = activeFace;
+    showRemovalPreview();
+  });
+
+  el('fit-restore-face').addEventListener('click', () => {
+    if (pendingStillRemoval) {
+      pendingStillRemoval = null;
+      startRefining(draftAnchors,draftRotation);
+    } else if (moment && !moment.loading) {
+      const pin = momentPins(moment).filter(edit => edit.removed).at(-1);
+      if (!pin) return;
+      stashMoment();
+      moment.edits = moment.edits.filter(edit => edit !== pin);
+      refreshMomentAfterRemoval();
+    }
+  });
+
+  el('undo-face-removal').addEventListener('click', () => {
+    if (!current || el('preview').getAttribute('aria-busy') === 'true') return;
+    const pin = current.momentEdits?.filter(edit => edit.removed).at(-1);
+    if (pin) {
+      current.momentEdits = current.momentEdits.filter(edit => edit !== pin);
+    } else {
+      const face = current.removedFaces?.pop();
+      if (!face) return;
+      face.removed = false;
+      selectRegisteredFace(face);
+    }
+    refreshGroupControls();
+    el('placement-tip').textContent = 'Face restored.';
+    if (el('undo-face-removal').hidden) el('place').focus({preventScroll:true});
+    compare(true);
+  });
+
   el('fit-apply').addEventListener('click', () => {
+    if (pendingStillRemoval) {
+      (current.removedFaces ||= []).push(pendingStillRemoval);
+      pendingStillRemoval.removed = true;
+      const next = current.group && current.faces.find(face => !face.removed);
+      if (next) selectRegisteredFace(next);
+      pendingStillRemoval = null;
+      refreshGroupControls();
+      el('placement-tip').textContent = 'Face removed.';
+      fitDialog.close();
+      compare(true);
+      return;
+    }
     if (moment) {
       if (moment.loading || moment.portrait !== current) return;
       stashMoment();
       current.momentEdits = moment.edits;
+      current.posterFit = moment.posterFit;
       current.lastMoment = moment.index;
       current.lastMomentFace = moment.face?.editId;
       const selected = moment.face?.subjectIndex;
@@ -1575,7 +1794,7 @@
     }
     if (!draftAnchors) return;
     if (newFace) {
-      if (hasFaceFit()) current.faces.push(newFace);
+      if (hasFaceFit() || current.faces.some(face => face.removed)) current.faces.push(newFace);
       else current.faces[0] = newFace;
       activeFace = newFace;
       if (newFace.detected) {
@@ -1593,6 +1812,7 @@
     activeFace.rotation = draftRotation;
     activeFace.baseSizes = draftBaseSizes;
     activeFace.adjustments = draftAdjustments;
+    activeFace.hiddenFeatures = draftHiddenFeatures;
     activeFace.manuallyPlaced = true;
     refreshGroupControls();
     if (!current.bodyPose && !current.detected && !current.isSample) offerBodyArt(current);
@@ -1605,6 +1825,7 @@
   fitDialog.addEventListener('close', () => {
     if (fitDialog.open) return;
     closeMomentEditor();
+    pendingStillRemoval = null;
     stopTapSearch();
     newFace = null;
     if (placementTrigger === el('face-paint') && !hasFaceFit()) {
@@ -1672,7 +1893,7 @@
   function exportName(kind) {
     let label = 'Original';
     if (!originalPrint()) {
-      label = current.useFacePaint && current.group && current.faces.length > 1 ? 'Group' : styles[current.useBodyArt ? bodyWearer().look : look];
+      label = current.useFacePaint && current.group && facesInView().length > 1 ? 'Group' : styles[current.useBodyArt ? bodyWearer().look : look];
       if (current.useBodyArt) label += current.useFacePaint ? ' Face and Body' : ' Body Art';
     }
     return window.ClownSave.filename(current.isSample ? 'Buster Keaton' : current.name, label, kind);

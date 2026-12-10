@@ -173,6 +173,7 @@
         </div>
         <div class="placement-section" id="placement-section"><button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
           <p id="placement-tip" role="status" aria-live="polite">Move or resize the paint.</p>
+          <button type="button" class="text-button restore-face" id="undo-face-removal" hidden>Restore face</button>
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
@@ -355,7 +356,7 @@
       <div class="moment-actions"><span id="moment-hint" role="status"></span><button type="button" class="text-button" id="moment-add">+ Add face</button></div>
     </section>
     <p id="pick-status" role="status" hidden></p>
-    <p id="drag-instructions" hidden>Drag to move. Tap a dot to resize.<span class="zoom-sr"> You can also nudge a focused dot with the arrow keys.</span></p>
+    <p id="drag-instructions" hidden>Drag to move. Tap a dot to resize or hide it.<span class="zoom-sr"> Arrow keys move a focused dot. Delete hides it.</span></p>
     <div id="fit-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="fit-layout">
       <aside class="fit-guide" aria-label="Placement guide">
@@ -373,6 +374,7 @@
         </figure>
         <div class="fit-step-copy">
           <div aria-live="polite" aria-atomic="true"><h3 id="fit-feature">Left eye</h3><p id="fit-prompt">Tap the pupil on the left side of your photo.</p></div>
+          <button type="button" class="text-button" id="fit-absent">Not visible</button>
           <button type="button" class="text-button" id="fit-use-current">Use current fit</button>
         </div>
       </aside>
@@ -407,14 +409,17 @@
       </div>
       <button type="button" class="text-button" id="fit-repick" hidden>Choose another face</button>
       <button type="button" class="text-button" id="fit-replace">Place points again</button>
+      <button type="button" class="text-button" id="fit-remove-face" hidden>Remove face</button>
     </div>
+    <button type="button" class="text-button restore-face" id="fit-restore-face" hidden>Restore face</button>
     <div class="fit-bottom">
       <span id="fit-keys">Arrow keys to aim · Enter to place</span>
       <div id="fit-size-tools" hidden>
-        <select id="fit-size-feature" aria-label="Makeup to resize">
+        <select id="fit-size-feature" aria-label="Makeup feature">
           <option value="all">All makeup</option><option value="leftEye">Left eye</option><option value="rightEye">Right eye</option>
           <option value="nose">Nose</option><option value="mouth">Mouth</option><option value="cheeks">Cheeks</option>
         </select>
+        <button type="button" class="text-button" id="fit-visibility" hidden>Hide</button>
         <div class="size-control">
           <div><label for="fit-size">Size</label><output for="fit-size" id="fit-size-value">100%</output></div>
           <input id="fit-size" type="range" min="50" max="175" step="5" value="100">

@@ -594,7 +594,15 @@
     if (![leftEye, rightEye, nose, mouth].every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return;
     const profile = sizes?.profile ?? face?.profile ?? false;
     const visibility = name => bounded(sizes?.[name+'Opacity'] ?? face?.[name+'Opacity'] ?? (profile ? 0 : 1), 0, 1);
+    // Keep measured visibility for the geometry. Hiding paint on the near eye
+    // must not use the far eyelid to rotate the smile or project the nose.
     const eyes = [visibility('leftEye'), visibility('rightEye')];
+    const hidden = sizes?.hiddenFeatures || {};
+    const paintedEyes = [hidden.leftEye ? 0 : eyes[0], hidden.rightEye ? 0 : eyes[1]];
+    const measuredNose = visibility('nose');
+    const noseOpacity = hidden.nose ? 0 : measuredNose;
+    const mouthOpacity = hidden.mouth ? 0 : visibility('mouth');
+    if (!paintedEyes[0] && !paintedEyes[1] && !noseOpacity && !mouthOpacity) return;
     // A neutral frontal mesh would place its skin outline and eye sockets on
     // the background of a profile. Only use geometry measured on this face.
     const inkLips = sizes?.inkLips ?? face?.inkLips;
@@ -648,26 +656,26 @@
       layer.globalAlpha *= Math.min(intensity, 1);
       layer.save();
       if (mesh) layer.clip(mesh.skin, 'evenodd');
-      const noseOpacity = visibility('nose');
       layer.save();
-      if (!profile && !inkLips) {
-        // Eye-only detections cannot establish where the lower face is exposed.
-        layer.globalAlpha *= noseOpacity;
+      if (!profile && !inkLips) layer.globalAlpha *= measuredNose;
+      // Avoid spreading a full-face wash into the background of a partial fit.
+      const measuredSkin = mesh && !face.inferred;
+      if (noseOpacity && !profile && !inkLips && (measuredSkin || !(hidden.leftEye || hidden.rightEye))) {
         const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
         wash(layer, localNose.x*0.55, localMouth.y*0.29, 0.97, Math.max(0.95, localMouth.y+0.50),
           [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
       }
-      if (style !== 'pierrot' && (!profile || cheekGeometry)) {
-        cheeks(layer, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks), cheekGeometry, eyes);
+      if (!hidden.cheeks && style !== 'pierrot' && (!profile || cheekGeometry)) {
+        cheeks(layer, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks), cheekGeometry, paintedEyes);
       }
       layer.restore();
       for (const [i,side] of [-1,1].entries()) {
-        if (!eyes[i]) continue;
+        if (!paintedEyes[i]) continue;
         const size = sizeFactor(i ? sizes?.rightEye : sizes?.leftEye);
         const eye = mesh?.eyes[i];
         const p = toFace(i ? rightEye : leftEye);
         layer.save();
-        layer.globalAlpha *= eyes[i];
+        layer.globalAlpha *= paintedEyes[i];
         if (inkEyes?.[i]) {
           const pupil = inkEyes[i], stencil = new Path2D();
           stencil.rect(-5, -5, 10, 10);
@@ -680,7 +688,6 @@
       }
       layer.restore();
       if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
-      const mouthOpacity = visibility('mouth');
       if (mouthOpacity > 0) {
         layer.save();
         layer.globalAlpha *= mouthOpacity;
