@@ -388,15 +388,38 @@
     return entrances;
   }
 
-  // A profile can stay in view after both full-face detectors lose its far
-  // eye. Follow three independently textured regions of a previously measured
-  // mesh. Match against the last real measurement so drift cannot accumulate.
-  function followProfileMesh(ref, predicted, gray, w, h, sx, sy) {
+  const heldProfileMaxAge = 6200;
+
+  function noseOverBackground(gray,w,h,sx,sy,point,lid,mouth,size) {
+    const dx=mouth.x-lid.x, dy=mouth.y-lid.y, length=Math.hypot(dx,dy);
+    if (!length) return false;
+    const sign=dy*(point.x-lid.x)-dx*(point.y-lid.y)<0 ? -1 : 1;
+    const ux=sign*dy/length, uy=-sign*dx/length;
+    // A match on a nose's silhouette can still follow the outside edge.
+    // Withhold the nose stamp if its center is already on the flat side.
+    function brightness(across) {
+      let sum=0;
+      for (const along of [-.10,-.05,0,.05,.10]) {
+        const x=Math.round((point.x+size*(ux*across-uy*along))*sx);
+        const y=Math.round((point.y+size*(uy*across+ux*along))*sy);
+        if (x<0 || x>=w || y<0 || y>=h) return NaN;
+        sum+=gray[y*w+x];
+      }
+      return sum/5;
+    }
+    const outside=[0,.11,.22,.34].map(brightness);
+    const inside=brightness(-.29);
+    return Math.max(...outside)-Math.min(...outside)<=6 && Math.abs(inside-outside[0])>=12;
+  }
+
+  // Follow separately supported features of a measured profile. For a long
+  // hold use a stricter match against a fixed, directly verified image.
+  function followProfileMesh(ref, predicted, gray, w, h, sx, sy, held=false) {
     if (!ref?.shape?.data || !ref.profile || !ref.mouthOpacity || !ref.noseOpacity || ref.inkEyes || ref.inkLips) return;
     const eye=ref.leftEyeOpacity ? 'leftEye' : 'rightEye', other=eye==='leftEye'?'rightEye':'leftEye';
     if (ref[other+'Opacity']) return;
     const a=ref.anchors, size=ref.profileSpan;
-    if (!(size*sx>=15)) return;
+    if (!(size*sx>=10)) return;
     const lid=a[eye], mouth=a.mouth, dx=mouth.x-lid.x, dy=mouth.y-lid.y;
     const distance=Math.hypot(dx,dy);
     if (distance<.35*size) return;
@@ -404,16 +427,16 @@
     const points={};
     for (const key of [eye,'nose','mouth']) {
       const p=a[key], next=predicted[key], votes=[];
-      const search=Math.max(4,Math.min(16,Math.ceil(size*sx*.36)));
+      const search=held ? 3 : Math.max(4,Math.min(16,Math.ceil(size*sx*.36)));
       for (const [u,v] of [[0,0],[-.15,-.10],[.15,-.10],[-.13,.14],[.13,.14],[0,-.23],[0,.25]]) {
         const ox=size*(u*ux-v*uy), oy=size*(u*uy+v*ux);
         const source={x:(p.x+ox)*sx,y:(p.y+oy)*sy}, target={x:(next.x+ox)*sx,y:(next.y+oy)*sy};
         const hit=patchMotion(ref.gray,gray,w,h,source,search,target);
-        if (hit && hit.error<Math.min(17,3+.15*hit.contrast)) votes.push({...hit,u,v});
+        if (hit && hit.error<(held ? Math.min(9,2+.12*hit.contrast) : Math.min(17,3+.15*hit.contrast))) votes.push({...hit,u,v});
       }
       const group=votes.map(v=>votes.filter(q=>Math.hypot(q.x-v.x,q.y-v.y)<2.5)).sort((a,b)=>b.length-a.length)[0];
       if (!group || group.length<3 || !group.some(v=>Math.hypot(v.u,v.v)<.19) ||
-          !group.some(v=>group.some(q=>Math.hypot(v.u-q.u,v.v-q.v)*size*sx>=4))) continue;
+          !group.some(v=>group.some(q=>Math.hypot(v.u-q.u,v.v-q.v)*size*sx>=3))) continue;
       const avg=k=>group.reduce((t,v)=>t+v[k],0)/group.length;
       points[key]={x:p.x+avg('x')/sx,y:p.y+avg('y')/sy};
     }
@@ -421,11 +444,14 @@
     const shift=p=>({x:p.x+points[eye].x-lid.x,y:p.y+points[eye].y-lid.y});
     for (const name of ['nose','mouth']) if (points[name]) {
       const q=shift(a[name]);
-      if (Math.hypot(points[name].x-q.x,points[name].y-q.y)>.34*size) delete points[name];
+      if (Math.hypot(points[name].x-q.x,points[name].y-q.y)>(held?.16:.34)*size) delete points[name];
     }
     if (!points.nose && !points.mouth) return;
+    const fittedMouth=points.mouth || shift(mouth);
+    const noseOnBackground=points.nose && noseOverBackground(gray,w,h,sx,sy,points.nose,points[eye],fittedMouth,size);
     return {...featureVisibility(ref),anchors:Object.fromEntries(features.map(k=>[k,points[k] || shift(a[k])])),
       noseOpacity:Number(Boolean(points.nose)),mouthOpacity:Number(Boolean(points.mouth)),visible:true,partial:true,
+      noseOnBackground:Boolean(noseOnBackground),
       shape:ref.shape,matchedFrame:ref.index};
   }
 
@@ -746,7 +772,7 @@
       trackingCache.set(source,cache);
     }
     const allCached = cache.frames.length === source.frameCount;
-    const references = [], identities = [], gaps = [];
+    const references = [], identities = [], gaps = [], held = [];
     let previous = [], prevGray, rotation = 0, lastScan = -1, lastDeep = -1, elapsed = 0;
     const ratio = Math.min(1, 224/Math.max(source.width,source.height));
     const w = Math.max(1, Math.round(source.width*ratio)), h = Math.max(1, Math.round(source.height*ratio));
@@ -773,7 +799,7 @@
       // Long-held frames deserve a fresh measurement even at low frame rates.
       elapsed += Math.max(20, Number(delay) || 100);
       const priorAppearance = references.map(ref => ref?.appearance);
-      if (cut) references.fill(null);
+      if (cut) { references.fill(null); held.fill(null); }
       let tracks = cache.frames[index];
       let predictions, search, redrawn;
       if (!tracks) {
@@ -888,9 +914,18 @@
           }
           const ref = references[i];
           let candidate = candidates[j];
-          if (!cut && ref && old?.visible && !candidate?.mesh && index-ref.index<=8) {
-            const followed=followProfileMesh(ref,anchors,gray,w,h,sx,sy);
-            if (followed && !candidates.some(face=>face!==candidate && face.mesh && overlapsFace(followed,face))) return followed;
+          if (!cut && ref?.profile && old?.visible && !candidate?.mesh && elapsed-ref.elapsed<=heldProfileMaxAge) {
+            const observed=index-ref.index<=8 && followProfileMesh(ref,anchors,gray,w,h,sx,sy);
+            if (observed && !candidates.some(face=>face!==candidate && face.mesh && overlapsFace(observed,face))) {
+              // Seed only from a frame whose three exposed regions still agree
+              // with the original measurement. Continuations never reseed it.
+              if (observed.noseOpacity && observed.mouthOpacity) held[i]={...observed,gray,index:ref.index};
+              return observed;
+            }
+            const seed=held[i];
+            const continued=seed?.index===ref.index && followProfileMesh(seed,anchors,gray,w,h,sx,sy,true);
+            if (continued && !candidates.some(face=>face!==candidate && face.mesh && overlapsFace(continued,face))) return continued;
+            held[i]=null;
           }
           if (!cut && ref?.profile && (ref.leftEyeOpacity || ref.rightEyeOpacity) && old?.visible && candidate && !candidate.mesh && index-ref.index <= 2) {
             const key = ref.leftEyeOpacity > ref.rightEyeOpacity ? 'leftEye' : 'rightEye';
@@ -994,7 +1029,8 @@
         if (track.measured) {
           const sample = appearance(track.anchors,gray,w,h,sx,sy);
           references[i] = {gray, anchors:track.anchors, appearance:sample, shape:track.data || track.sparse ? track : null,
-            ...featureVisibility(track), manual:atFit && manual[i], index};
+            ...featureVisibility(track), manual:atFit && manual[i], index, elapsed};
+          held[i]=null;
           if (i < bases.length && (!identities[i] || atFit)) identities[i] = sample;
         }
         gaps[i] = track.visible ? 0 : (gaps[i] || 0)+1;
@@ -1078,10 +1114,17 @@
       const poster = cache.subjects[i]?.geometry;
       const face = shape.data ? unpackMesh(shape) : !shape.sparse && !poster?.inferred && poster;
       const mesh = face?.mesh && (shape === track && shape.data ? face.mesh : window.ClownMesh.warp(face,track.anchors));
-      return [{anchors:track.anchors, ...featureVisibility(track), mesh:mesh || undefined,
+      return [{anchors:track.anchors, ...paintVisibility(track), mesh:mesh || undefined,
         swapped:face?.swapped, lookSource:i>=cache.subjects.length ? soloLookSource(cache,index) : undefined,
         slot:i, subjectIndex:i < cache.subjects.length ? i : undefined}];
     });
+  }
+
+  function paintVisibility(track) {
+    const visibility=featureVisibility(track);
+    if (track.noseOnBackground) visibility.noseOpacity=0;
+    if (track.mouthCovered) visibility.mouthOpacity=0;
+    return visibility;
   }
 
   function placementsAt(source,index) {
@@ -1524,6 +1567,16 @@
         sliceStart=Date.now();
       }
       if (i===(source.fitFrameIndex ?? 0) || !target?.visible || ambiguous(original[i],slot,target)) continue;
+      const prev=original[i-1]?.[slot], next=original[i+1]?.[slot];
+      // A held nose should not flash on for one frame while its projection and
+      // both adjacent frames still place it on the background.
+      if (target.partial && target.noseOpacity && !target.noseOnBackground && !cuts[i] && !cuts[i+1] &&
+          prev?.noseOnBackground && next?.noseOnBackground &&
+          [prev,next].every(peer=>peer.matchedFrame===target.matchedFrame &&
+            Math.hypot(peer.anchors.nose.x-target.anchors.nose.x,peer.anchors.nose.y-target.anchors.nose.y)<
+              .12*target.profileSpan)) {
+        frames[i][slot]={...target,noseOnBackground:true};
+      }
       // If a turned mouth changed expression too quickly for the preceding
       // mesh, its next measured profile can independently confirm the lip.
       if (target.partial && target.profile && target.shape?.data && target.noseOpacity &&
@@ -1538,7 +1591,7 @@
           const eye=target.leftEyeOpacity ? 'leftEye' : 'rightEye';
           if (fit?.mouthOpacity && [eye,'nose'].every(k=>Math.hypot(fit.anchors[k].x-target.anchors[k].x,
               fit.anchors[k].y-target.anchors[k].y)<.25*ref.profileSpan)) {
-            frames[i][slot]={...target,anchors:{...target.anchors,mouth:fit.anchors.mouth},mouthOpacity:1};
+            frames[i][slot]={...frames[i][slot],anchors:{...target.anchors,mouth:fit.anchors.mouth},mouthOpacity:1};
             break;
           }
         }
@@ -1547,7 +1600,6 @@
       // lip stencil as well as the anchor locations. Use the earlier mesh
       // only when both neighboring measurements independently align every
       // feature onto this frame. Never bridge a cut or an occluded feature.
-      const prev=original[i-1]?.[slot], next=original[i+1]?.[slot];
       if (target.measured && target.sparse && !target.profile && !target.inkLips && !target.inkEyes &&
         prev?.data && next?.data && prev.swapped===next.swapped && !cuts[i] && !cuts[i+1] &&
         [prev,target,next].every(t=>features.every(k=>t[k+'Opacity']>.75)) &&
@@ -1638,6 +1690,140 @@
     }
   }
 
+  // A person turning into view may show a readable profile before the
+  // detector finds its first fit. Backfill only the same, continuous reveal.
+  function recoverRevealedProfiles(source,cache) {
+    const index=source.fitFrameIndex, {frames,images,width:w,height:h}=cache;
+    if (!index || !frames[index+1]) return;
+    const sx=w/source.width, sy=h/source.height;
+    for (const [slot,subject] of cache.subjects.entries()) {
+      const seed=frames[index][slot], verified=frames[index+1][slot];
+      if (!subject.geometry?.mesh || subject.manuallyPlaced || !seed?.profile || !verified?.visible ||
+          !verified.profile || verified.leftEyeOpacity!==seed.leftEyeOpacity ||
+          sceneChanged(images[index],images[index+1])) continue;
+      const shape=packMesh({...subject.geometry,...featureVisibility(seed),anchors:seed.anchors});
+      const ref={...seed,shape,gray:images[index],index};
+      // Verify this template in a later frame before trusting it in reverse.
+      const next=followProfileMesh(ref,verified.anchors,images[index+1],w,h,sx,sy);
+      if (!next?.noseOpacity || !next.mouthOpacity) continue;
+      let previous=seed, duration=0;
+      for (let i=index-1;i>=Math.max(0,index-7);i--) {
+        duration+=cache.delays[i] || 100;
+        if (duration>780 || frames[i][slot]?.visible || sceneChanged(images[i+1],images[i])) break;
+        const prediction=predict(previous.anchors,images[i+1],images[i],w,h,sx,sy,previous);
+        const fit=followProfileMesh(ref,prediction.anchors,images[i],w,h,sx,sy);
+        if (!fit?.noseOpacity || !fit.mouthOpacity ||
+            frames[i].some(other=>other.visible && overlapsFace(other,fit))) break;
+        frames[i][slot]=fit;
+        previous=fit;
+      }
+    }
+  }
+
+  // Compare the mouth in eye-line coordinates so an ordinary camera move
+  // does not look like skin crossing the lips.
+  function mouthView(gray, width, height, sx, sy, anchors) {
+    const {leftEye:left,rightEye:right,mouth}=anchors;
+    const x=(left.x+right.x)/2,y=(left.y+right.y)/2;
+    const dx=right.x-left.x,dy=right.y-left.y,d2=dx*dx+dy*dy;
+    const interval=24, stride=49;
+    if (d2*sx*sy<200) return null;
+    const mx=Math.round(interval+interval*((mouth.x-x)*dx+(mouth.y-y)*dy)/d2);
+    const my=Math.round(1+interval*((mouth.y-y)*dx-(mouth.x-x)*dy)/d2);
+    if (mx<15 || mx>33 || my<12 || my>42) return null;
+    const samples=new Uint8Array(stride*57), below=[], above=[];
+    for (let row=0;row<57;row++) for (let col=0;col<stride;col++) {
+      const u=(col-interval)/interval,v=(row-1)/interval;
+      const px=Math.max(0,Math.min(width-1.01,(x+u*dx-v*dy)*sx));
+      const py=Math.max(0,Math.min(height-1.01,(y+u*dy+v*dx)*sy));
+      const ix=Math.floor(px),iy=Math.floor(py),fx=px-ix,fy=py-iy,k=iy*width+ix;
+      const luma=(gray[k]*(1-fx)+gray[k+1]*fx)*(1-fy)+(gray[k+width]*(1-fx)+gray[k+width+1]*fx)*fy;
+      samples[row*stride+col]=luma;
+      if (Math.abs(col-mx)<=7 && Math.abs(row-my)<=4) below.push(luma);
+      if (Math.abs(col-mx)<=9 && row>=my-12 && row<my-6) above.push(luma);
+    }
+    above.sort((a,b)=>a-b);
+    below.sort((a,b)=>a-b);
+    return {samples,x:mx,y:my,gap:above[above.length>>1]-below[Math.floor(below.length*.20)]};
+  }
+
+  function risingMouthPatches(previous, current) {
+    const stride=49, a=previous.samples,b=current.samples, votes=[];
+    for (const u of [-9,-5,0,5,9]) for (const v of [-4,0,4]) {
+      const x=current.x+u,y=current.y+v,k=y*stride+x, offsets=[];
+      let low=255,high=0;
+      for (let row=-2;row<=2;row++) for (let col=-2;col<=2;col++) {
+        const p=k+row*stride+col;
+        offsets.push(p);
+        low=Math.min(low,b[p]);high=Math.max(high,b[p]);
+      }
+      if (high-low<16 || x<10 || x>=39 || y<7 || y>38) continue;
+      const stationary=offsets.reduce((sum,p)=>sum+Math.abs(a[p]-b[p]),0)/25;
+      if (stationary<12) continue;
+      let best=14, mx=0,my=0;
+      for (let dy=-5;dy<=16;dy++) for (let dx=-8;dx<=8;dx++) {
+        const shift=dy*stride+dx;
+        let sum=0;
+        for (const p of offsets) {
+          sum+=Math.abs(a[p+shift]-b[p]);
+          if (sum>best*25) break;
+        }
+        const cost=sum/25+Math.hypot(dx,dy)*.14;
+        if (cost<best) {best=cost;mx=dx;my=dy;}
+      }
+      if (my>=4 && stationary-best>=8) votes.push({x:mx,y:my,strong:my>=8 && stationary>20 && best<8});
+    }
+    const group=Math.max(0,...votes.map(v=>votes.filter(q=>Math.hypot(v.x-q.x,v.y-q.y)<3.6).length));
+    return {group,strong:votes.some(v=>v.strong)};
+  }
+
+  // Start a brief paint mask only when patches previously below a clearly
+  // visible mouth move upward into it as its dark crease disappears.
+  async function suppressCoveredMouths(source, cache, signal) {
+    const {frames,images,width:w,height:h,delays}=cache, states=[];
+    const sx=w/source.width,sy=h/source.height;
+    let sliceStart=Date.now(), time=0;
+    for (const [i,row] of frames.entries()) {
+      if (Date.now()-sliceStart>18 && typeof setTimeout==='function') {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        signal.throwIfAborted();
+        sliceStart=Date.now();
+      }
+      const cut=sceneChanged(images[i-1],images[i]);
+      time+=delays[i] || 100;
+      for (let slot=0;slot<Math.max(row.length,states.length);slot++) {
+        const track=row[slot];
+        if (!track?.visible || track.profile || track.inkLips || track.inkEyes || cache.subjects[slot]?.manuallyPlaced) {
+          states[slot]=null;
+          continue;
+        }
+        const view=mouthView(images[i],w,h,sx,sy,track.anchors);
+        if (!view) {states[slot]=null;continue;}
+        const old=states[slot];
+        const state=states[slot]=!old || cut ? {gaps:[], previous:view, moving:false, covered:null} : old;
+        const {gaps}=state;
+        const recent=gaps.slice().sort((a,b)=>b-a);
+        if (state.covered && (time-state.covered.time>3000 || view.gap>Math.min(.74*state.covered.gap,76))) {
+          state.covered=null;
+          gaps.length=0;
+        }
+        if (!state.covered && recent[3]>=36 && view.gap<recent[1]) {
+          const rising=risingMouthPatches(state.previous,view);
+          if (view.gap<.30*recent[1] && (rising.group>=3 || (state.moving && rising.strong))) {
+            state.covered={gap:recent[1],time};
+          }
+          state.moving=rising.group>=2;
+        } else {
+          state.moving=false;
+        }
+        if (state.covered) frames[i][slot]={...track,mouthCovered:true};
+        state.previous=view;
+        gaps.push(view.gap);
+        if (gaps.length>5) gaps.shift();
+      }
+    }
+  }
+
   async function prepareTracking(source,motion,signal,onTracking,through=source.frameCount-1) {
     const cache=motion.cache;
     if (cache.ready) return cache;
@@ -1658,7 +1844,9 @@
     const result={...cache,frames:cache.frames.map(row=>row.slice())};
     normalizeTrackedWearers(source,result);
     const entrances=await recoverEnteringEyes(source,result,signal);
+    recoverRevealedProfiles(source,result);
     await steadyMeasuredLandmarks(source,result,signal,entrances);
+    await suppressCoveredMouths(source,result,signal);
     delete result.moments;
     result.ready=true;
     // Never publish a partly normalized timeline if another upload or scrub
@@ -1762,7 +1950,7 @@
         const anchors = fit ? fitPoints(correction?.basis || motion.bases[i],fit.anchors,anatomy,fit.rotation) : anatomy;
         const manual = edit?.replaceProfile;
         const savedVisibility=correction?.exact && edit.profile != null ? edit : track;
-        const sizes = {...fit?.sizes,...featureVisibility(manual ? {} : savedVisibility),sequence:true};
+        const sizes = {...fit?.sizes,...paintVisibility(manual ? {} : savedVisibility),sequence:true};
         if (sizes.inkLips) sizes.mouth = (fit?.adjustments?.mouth ?? 1)*(fit?.adjustments?.all ?? 1);
         const geometry = manual ? window.ClownMesh.referenceFace() : correction?.exact && edit.geometry ? edit.geometry :
           unpackMesh(track.shape || track,fit?.geometry || (track.profile ? null : window.ClownMesh.referenceFace()));

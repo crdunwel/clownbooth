@@ -155,6 +155,26 @@ test('a profile paints only supported features and restores both eyes when the w
   assert.equal(engine.calls,calls);
 });
 
+test('a profile confirmed on the poster and next frame paints earlier visible features only in that shot',async()=>{
+  const outline=Array.from({length:478},()=>({x:49,y:29,z:0}));
+  const person=x=>({...alice,anchors:anchors(x,27,13),speckled:true,mesh:outline,profile:true,profileSpan:21,
+    leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:1,mouthOpacity:1});
+  const people=[49,50,51,53,55].map(person), inputs=people.map(p=>frame(25,[p]));
+  for (let i=0;i<3;i++) inputs[i].people=[];
+  inputs[0]=frame(225,[people[0]]);
+  inputs[0].people=[];
+  const source=timeline(inputs,{fitFrameIndex:3,fitPoster:inputs[3]});
+  const poster=subject(people[3].anchors,{...people[3],geometry:people[3]});
+  const {frames}=await createRenderer().render(source,[poster]);
+  assert.deepEqual(frames.map(f=>f.length),[0,1,1,1,1]);
+  for (const i of [1,2]) {
+    assert.deepEqual(frames[i][0].eyes,[0,1]);
+    assert.ok(Math.abs(frames[i][0].points.nose.x-people[i].anchors.nose.x)<1);
+  }
+  const manual=await createRenderer().render(source,[{...poster,manuallyPlaced:true}]);
+  assert.deepEqual(manual.frames.slice(0,3).map(f=>f.length),[0,0,0]);
+});
+
 test('isolated sparse frontal readings keep the established visible eye',async () => {
   const engine = createRenderer();
   const profile = {...alice,profile:true,leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:0,mouthOpacity:0};
@@ -816,13 +836,14 @@ test('a measured profile follows separate eye, nose and lip patches through dete
   measured.mouth={x:42,y:49};
   const mesh=Array.from({length:478},()=>({x:43,y:37,z:0}));
   const profile={anchors:measured,mesh,profile:true,profileSpan:24,leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:1,mouthOpacity:1};
-  function sample(shift, measuredFace, coverMouth=false) {
+  function sample(shift, measuredFace, coverMouth=false, noseBeyondSurface=false) {
     const moved=Object.fromEntries(Object.entries(measured).map(([key,p])=>[key,{x:p.x+shift,y:p.y}]));
     const image=frame(42);
     image.people=measuredFace ? [{...profile,anchors:moved}] : [];
     for (let y=11;y<=61;y++) for (let x=20+shift;x<=66+shift;x++) {
       const q=x-shift;
       if (coverMouth && Math.hypot(q-measured.mouth.x,y-measured.mouth.y)<13) continue;
+      if (noseBeyondSurface && q<37 && y>=31 && y<=44) continue;
       const sample=Math.sin(q*13.7+y*71.9)*15271;
       image.data.fill(24+205*(sample-Math.floor(sample)),4*(y*width+x),4*(y*width+x)+3);
     }
@@ -837,6 +858,25 @@ test('a measured profile follows separate eye, nose and lip patches through dete
   for (const key of ['rightEye','nose','mouth']) assert.ok(Math.abs(visible.points[key].x-(measured[key].x+6))<1);
   assert.equal(result.frames[3][0].mouth,0,'an occluding surface hides the mouth');
   assert.equal(result.frames[4].length,0,'a cut clears every recovered region');
+
+  const hold=timeline([sample(0,true),sample(3,true),...Array.from({length:20},(_,i)=>sample(Math.min(15,6+i),false)),
+    sample(15,false,true),frame(42),frame(225),sample(15,false)]);
+  const prolonged=await createRenderer().render(hold,[subject(measured)],{discoverFaces:false});
+  for (let i=11;i<22;i++) {
+    const [face]=prolonged.frames[i];
+    assert.ok(face,'confirmed stationary pose on frame '+i);
+    assert.deepEqual(Array.from(face.eyes),[0,1],'the far eye stays hidden');
+    assert.ok(Math.abs(face.points.nose.x-measured.nose.x-15)<1);
+  }
+  assert.equal(prolonged.frames[22][0]?.mouth,0,'a covered lip no longer matches the held profile');
+  assert.deepEqual(prolonged.frames.slice(23).map(row=>row.length),[0,0,0],
+    'no paint remains on a departing face or crosses the cut');
+
+  const cropped=timeline([sample(0,true,false,true),sample(3,true,false,true),sample(6,false,false,true)]);
+  const [visibleProfile]=(await createRenderer().render(cropped,[subject(measured)],{discoverFaces:false})).frames[2];
+  assert.deepEqual(Array.from(visibleProfile.eyes),[0,1]);
+  assert.equal(visibleProfile.mouth,1);
+  assert.equal(visibleProfile.nose,0,'a flat region beyond the silhouette cannot wear nose paint');
 });
 
 test('Single follows a measured profile opening back out toward the camera',async()=>{
@@ -850,4 +890,40 @@ test('Single follows a measured profile opening back out toward the camera',asyn
   assert.deepEqual(result.frames.map(row=>row.length),[1,1,1]);
   assert.equal(result.frames[2][0].points.nose.x,open.nose.x);
   assert.equal(result.frames[2][0].points.nose.y,open.nose.y);
+});
+
+test('an advancing foreground covers only the animated mouth until the lips reappear', async () => {
+  const engine=createRenderer(), guide=anchors(61,23,26);
+  const paintFrame=(handTop, closed=false)=>{
+    const image=frame(35,[]);
+    image.people=[{anchors:guide}];
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+      const dx=x-guide.mouth.x,dy=y-guide.mouth.y;
+      let value=35;
+      if (Math.abs(x-61)<=20 && y>=13 && y<=67) value=173;
+      if (Math.abs(dx)<9 && Math.abs(dy)<(closed ? 1.5 : 6)) value=30;
+      if (Math.abs(x-62)<14 && y>=handTop) {
+        const r=Math.sin((x-62)*1.72+(y-handTop)*2.53);
+        value=184+35*r;
+      }
+      const i=4*(y*width+x);
+      image.data.fill(value,i,i+3);
+    }
+    return image;
+  };
+  const opens=Array.from({length:5},()=>paintFrame(57));
+  const frames=[...opens,paintFrame(40),paintFrame(40),paintFrame(57),paintFrame(57)];
+  const source=timeline(frames);
+  const args=[subject(guide)];
+  const first=await engine.render(source,args);
+  assert.deepEqual(first.frames.map(row=>row[0].mouth),[1,1,1,1,1,0,0,1,1]);
+  for (const row of first.frames) {
+    assert.deepEqual(row[0].eyes,[1,1]);
+    assert.equal(row[0].nose,1);
+  }
+  const talking=await engine.render(timeline([...opens,paintFrame(Infinity,true),paintFrame(Infinity,true)]),args);
+  assert.ok(talking.frames.every(row=>row[0].mouth===1));
+  const held=await engine.render(source,args,{momentEdits:[{frameIndex:5,subjectIndex:0,slot:0,
+    guideAnchors:guide,anchors:guide,profile:false,mouthOpacity:1}]});
+  assert.equal(held.frames[5][0].mouth,1);
 });
