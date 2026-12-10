@@ -309,6 +309,178 @@
     return detectorLoading;
   }
 
+  // Work in a bounded luminance thumbnail. Exposure-relative thresholds keep
+  // this fallback independent of palette, skin color and input resolution.
+  function animationPixels(source) {
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 216 / Math.max(source.width, source.height));
+    canvas.width = Math.max(1, Math.round(source.width * scale));
+    canvas.height = Math.max(1, Math.round(source.height * scale));
+    const ctx = canvas.getContext('2d', {willReadFrequently:true});
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const gray = new Uint8Array(canvas.width * canvas.height);
+    const histogram = new Uint32Array(256);
+    for (let i=0; i<gray.length; i++) {
+      const j=i*4;
+      gray[i] = Math.round(.299*image.data[j] + .587*image.data[j+1] + .114*image.data[j+2]);
+      histogram[gray[i]]++;
+    }
+    function percentile(frac) {
+      let count=0;
+      for (let i=0; i<255; i++) if ((count+=histogram[i]) >= gray.length*frac) return i;
+      return 255;
+    }
+    return {gray, width:canvas.width, height:canvas.height, scale, image, low:percentile(.05), high:percentile(.95)};
+  }
+
+  // A sufficiently enlarged illustrated eye may fill the model's entire face
+  // window. Look for a compact catchlight enclosed by a dark pupil, with
+  // visible sclera on BOTH sides. Two pupils must agree in size, roll and
+  // relative lighting direction before they can become an eye-only face.
+  function closeupEyes(frame) {
+    const {gray, width:w, height:h, scale, low, high} = frame;
+    if (high-low < 65) return [];
+    const dark = low+.27*(high-low), light = low+.59*(high-low);
+    const seen = new Uint8Array(gray.length), queue = new Int32Array(gray.length), pupils = [];
+    for (let seed=0; seed<gray.length; seed++) {
+      if (seen[seed] || gray[seed]<light) continue;
+      queue[0]=seed; seen[seed]=1;
+      let count=1, left=w, right=0, top=h, bottom=0;
+      for (let q=0; q<count; q++) {
+        const i=queue[q], x=i%w, y=Math.floor(i/w);
+        left=Math.min(left,x); right=Math.max(right,x); top=Math.min(top,y); bottom=Math.max(bottom,y);
+        if (x>0) visit(i-1);
+        if (x<w-1) visit(i+1);
+        if (y>0) visit(i-w);
+        if (y<h-1) visit(i+w);
+      }
+      function visit(i) {
+        if (!seen[i] && gray[i]>=light) { seen[i]=1; queue[count++]=i; }
+      }
+      const gw=right-left+1, gh=bottom-top+1;
+      if (count<2 || count>w*h*.007 || gw/gh<.4 || gw/gh>2 || count<.58*gw*gh) continue;
+      const gx=(left+right)>>1, gy=(top+bottom)>>1, pad=Math.max(1,Math.round(Math.max(gw,gh)*.25));
+      if (left<pad || right+pad>=w || top<pad || bottom+pad>=h) continue;
+      if (Math.max(gray[gy*w+left-pad],gray[gy*w+right+pad],gray[(top-pad)*w+gx],gray[(bottom+pad)*w+gx])>=dark) continue;
+      const rows=[];
+      for (let y=Math.max(0,gy-2*gh); y<=Math.min(h-1,gy+5*gh); y++) {
+        const row=y*w;
+        if (gray[row+gx]>=dark) continue;
+        let a=gx, b=gx;
+        while (a>0 && gray[row+a-1]<dark) a--;
+        while (b+1<w && gray[row+b+1]<dark) b++;
+        const width=b-a+1;
+        if (width<=Math.max(6,w*.032,gw*3) || width>=Math.min(w*.62,gw*21)) continue;
+        const padding=Math.max(2,Math.round(width*.23));
+        let lumaLeft=0, lumaRight=0;
+        for (let j=1; j<=padding; j++) {
+          if (a-j>=0) lumaLeft=Math.max(lumaLeft,gray[row+a-j]);
+          if (b+j<w) lumaRight=Math.max(lumaRight,gray[row+b+j]);
+        }
+        if (Math.min(lumaLeft,lumaRight)>=light) rows.push({x:(a+b)/2,y,width});
+      }
+      if (rows.length<2) continue;
+      const diameter=Math.max(...rows.map(row=>row.width));
+      const core=rows.filter(row=>row.width>=.86*diameter);
+      const x=core.reduce((sum,row)=>sum+row.x,0)/core.length;
+      const y=core.reduce((sum,row)=>sum+row.y,0)/core.length;
+      pupils.push({x,y,diameter,glintX:(gx-x)/diameter,glintY:(gy-y)/diameter});
+    }
+    const pairs=[];
+    for (let i=0; i<pupils.length; i++) for (let j=i+1; j<pupils.length; j++) {
+      const [a,b]=pupils[i].x<pupils[j].x ? [pupils[i],pupils[j]] : [pupils[j],pupils[i]];
+      const dx=b.x-a.x, dy=b.y-a.y, span=Math.hypot(dx,dy);
+      if (span<.18*Math.min(w,h) || Math.abs(dy)>.67*dx) continue;
+      if (Math.min(a.diameter,b.diameter)<.27*span || Math.max(a.diameter,b.diameter)>.8*span) continue;
+      const similarity=Math.min(a.diameter,b.diameter)/Math.max(a.diameter,b.diameter);
+      if (similarity<.60 || Math.hypot(a.glintX-b.glintX,a.glintY-b.glintY)>.35) continue;
+      const x=(a.x+b.x)/2, y=(a.y+b.y)/2;
+      pairs.push({inferred:true, detected:true, noseOpacity:0, mouthOpacity:0, score:span*similarity,
+        anchors:{leftEye:{x:a.x/scale,y:a.y/scale},rightEye:{x:b.x/scale,y:b.y/scale},
+          nose:{x:(x-.62*dy)/scale,y:(y+.62*dx)/scale},mouth:{x:(x-dy)/scale,y:(y+dx)/scale}}});
+    }
+    return pairs.sort((a,b)=>b.score-a.score);
+  }
+
+  function supportsSparseFace(face, frame, mean, candidates) {
+    const {leftEye, rightEye}=face.anchors;
+    const dx=rightEye.x-leftEye.x, dy=rightEye.y-leftEye.y, span=Math.hypot(dx,dy);
+    if (span*frame.scale < 5 || !Number.isFinite(span)) return false;
+    // Text can get a high softmax score on a crop. Small proposals need
+    // independent scale agreement; both predicted eyes also need local ink
+    // against the surrounding cheeks/brow, along the tilted face axes.
+    if (span*frame.scale<.054*Math.min(frame.width,frame.height) &&
+        !candidates.some(other=>other!==face && window.ClownMesh.sameFace(face,other))) return false;
+    const read=(p,u,v,rx,ry)=>mean((p.x+u*dx-v*dy)*frame.scale,
+      (p.y+u*dy+v*dx)*frame.scale,rx*span*frame.scale,ry*span*frame.scale);
+    const evidence=[leftEye,rightEye].map(eye=>{
+      const pupil=Math.min(...[-.12,0,.12].map(u=>read(eye,u,0,.13,.07)));
+      const skin=Math.max(read(eye,0,.40,.18,.11),read(eye,0,-.29,.18,.08));
+      return skin-pupil;
+    });
+    return Math.min(...evidence)>9 && evidence[0]+evidence[1]>48;
+  }
+
+  // Sparse detectors can also mistake a lens, cheek or painted mark on a
+  // confirmed face for a second, smaller face. Use the actual mesh outline;
+  // neighboring people may still have overlapping detection rectangles.
+  const headContour=[10,284,389,454,397,378,152,149,172,234,162,54];
+  function nestedInMesh(face, dense) {
+    const span=({anchors:a})=>Math.hypot(a.leftEye.x-a.rightEye.x,a.leftEye.y-a.rightEye.y);
+    const {leftEye,rightEye,nose}=face.anchors;
+    const midpoint={x:(leftEye.x+rightEye.x)/2,y:(leftEye.y+rightEye.y)/2};
+    return dense.some(parent=>{
+      const relativeSize=span(face)/span(parent);
+      if (relativeSize>1.15 || !parent.mesh) return false;
+      const contour=headContour.map(index=>parent.mesh[index]);
+      function inside(point) {
+        let covered=false;
+        for (let i=0,j=contour.length-1; i<contour.length; j=i++) {
+          const a=contour[i], b=contour[j];
+          if ((a.y>point.y)!==(b.y>point.y) && point.x<(b.x-a.x)*(point.y-a.y)/(b.y-a.y)+a.x) covered=!covered;
+        }
+        return covered;
+      }
+      return relativeSize<.78 ? inside(midpoint) || inside(nose) : inside(midpoint) && inside(nose);
+    });
+  }
+
+  async function animationFaces(canvas, signal, {search=false,rotation=0}={}) {
+    signal?.throwIfAborted();
+    if (Math.min(canvas.width,canvas.height)<24) return [];
+    let dense=[];
+    try {
+      dense=window.ClownMesh.animationDetect ? await window.ClownMesh.animationDetect(canvas,{search,rotation},signal)
+        : await window.ClownMesh.detect(canvas,'FRAME',undefined,signal);
+    }
+    catch { signal?.throwIfAborted(); }
+    const frame=animationPixels(canvas), eyes=closeupEyes(frame);
+    const faces=[...dense];
+    const add=face=>{
+      if (faces.length<8 && !nestedInMesh(face,dense) && !faces.some(other=>window.ClownMesh.sameFace(face,other))) faces.push(face);
+    };
+    for (const face of eyes) add(face);
+    const borderFace=dense.find(({anchors:{nose}})=>nose.x<canvas.width*.28 || nose.x>canvas.width*.72);
+    const edge=borderFace && {right:borderFace.anchors.nose.x<canvas.width/2, y:borderFace.anchors.nose.y};
+    if (search || !faces.length || edge) {
+      try {
+        const detector=await loadDetector();
+        const sparse=await detector?.detectMany?.(canvas,{search,edge,signal}) || [];
+        signal?.throwIfAborted();
+        const mean=brightnessReader(frame.image);
+        for (const face of sparse) {
+          if (!supportsSparseFace(face,frame,mean,sparse)) continue;
+          // A close-up can trigger a second tiny model face inside its pupil,
+          // chin or foreground occluder. The paired eyes constrain its extent.
+          if (eyes.some(large=>window.ClownMesh.faceAtPoint([large],face.anchors.nose))) continue;
+          add({anchors:face.anchors,confidence:face.confidence,inferred:true,detected:true});
+        }
+      } catch { signal?.throwIfAborted(); }
+    }
+    return faces;
+  }
+
   async function fit(canvas, probe = false, signal) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width, canvas.height) >= 24) {
@@ -340,32 +512,53 @@
     return probe ? null : approximateFit(canvas);
   }
 
-  async function fitVideo(source, signal) {
+  async function fitAnimation(source, signal) {
     signal.throwIfAborted();
-    const first = await fit(source.poster, false, signal);
-    signal.throwIfAborted();
-    const initial = { ...first, poster: source.poster, fitFrameIndex: 0 };
-    if (first.detected || source.frameCount === 1) return initial;
-
-    // A clip can open on a title card. Try an early frame, then sample across
-    // its duration. Export still starts at zero and includes the entire clip.
-    const last = source.frameCount - 1;
-    const indices = [...new Set([Math.min(3, last), Math.round(last / 4),
-      Math.round(last / 2), last])].filter(index => index > 0).sort((a,b) => a-b);
-    for await (const {canvas, index} of source.frames(signal, indices)) {
-      const found = await fit(canvas, true, signal);
-      signal.throwIfAborted();
-      if (found?.detected) {
-        // The source reuses its decoder canvas on subsequent seeks.
-        const poster = document.createElement('canvas');
+    const probes = new AbortController();
+    const stop = () => probes.abort();
+    let best;
+    async function inspect(canvas, index) {
+      const faces = await animationFaces(canvas, probes.signal, {search:true});
+      probes.signal.throwIfAborted();
+      if (!faces.length || faces.length <= (best?.faces.length || 0)) return;
+      // GIF and video decoders reuse their canvas on the next frame.
+      let poster = canvas;
+      if (index) {
+        poster = document.createElement('canvas');
         poster.width = canvas.width;
         poster.height = canvas.height;
         poster.getContext('2d').drawImage(canvas, 0, 0);
-        return { ...found, poster, fitFrameIndex: index };
+      }
+      const anchors = faces[0].anchors;
+      best = {faces, anchors, poster, fitFrameIndex:index, sizes:measureSizes(poster, anchors), estimated:true, detected:true};
+    }
+
+    async function sample() {
+      await inspect(source.poster, 0);
+      // Prefer an early editable group shot. Preview and export still start at frame zero.
+      const last = source.frameCount - 1;
+      if (best?.faces.length >= 2 || !last) return;
+      const indices = [...new Set([0.14, 0.33, 0.5, 0.67, 0.85, 1].map(f => Math.round(last * f)))].filter(i => i > 0);
+      for await (const {canvas, index} of source.frames(probes.signal, indices)) {
+        await inspect(canvas, index);
+        if (best?.faces.length >= 2) break;
       }
     }
-    return initial;
+
+    // Keep the editor usable if fetching the models or seeking a video stalls.
+    const stopped = new Promise(resolve => probes.signal.addEventListener('abort', resolve, {once:true}));
+    signal.addEventListener('abort', stop, {once:true});
+    const timer = setTimeout(stop, 15000);
+    try {
+      await Promise.race([sample(), stopped]);
+      signal.throwIfAborted();
+      return best || {...approximateFit(source.poster), poster:source.poster, fitFrameIndex:0};
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      stop();
+    }
   }
 
-  window.ClownPhoto = { load, fit, fitVideo, measureSizes, template };
+  window.ClownPhoto = { load, fit, animationFaces, fitAnimation, fitVideo:fitAnimation, measureSizes, template };
 })();

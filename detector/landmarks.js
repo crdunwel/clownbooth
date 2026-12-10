@@ -52,9 +52,9 @@ function pick(faces) {
   return faces.reduce((best, next) => !best || rank(next) > rank(best) ? next : best, null);
 }
 
-async function detect(image) {
+async function detect(image, options) {
   const { width, height } = image;
-  if (Math.min(width, height) < 24) return null;
+  if (Math.min(width, height) < 24) return options ? [] : null;
   loading ??= loadDetector().catch(error => { loading = undefined; throw error; });
   const model = await loading;
   const canvas = document.createElement('canvas');
@@ -62,6 +62,7 @@ async function detect(image) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
   async function scan(crop) {
+    options?.signal?.throwIfAborted();
     ctx.fillStyle = '#a5a5a5';
     ctx.fillRect(0, 0, size, size);
     const s = size / crop.side;
@@ -75,9 +76,10 @@ async function detect(image) {
   let best = pick(full);
   // A face in a wide shot can be very small in the 128-pixel network input.
   // Search overlapping crops if the whole-image pass finds no face.
-  if (!best) {
+  if (options ? options.search : !best) {
     const tile = Math.min(side * 0.65, Math.min(width, height));
-    const xs = [...new Set([0, width - tile])];
+    const margin = options ? tile * 0.19 : 0;
+    const xs = [...new Set([-margin, width - tile + margin])];
     const ys = [...new Set([0, height - tile])];
     for (const y of ys) {
       for (const x of xs) {
@@ -87,6 +89,19 @@ async function detect(image) {
     }
     best = pick(full);
   }
+  // During a pan, a whole-frame pass can track the exiting person while
+  // missing somebody newly entering on the opposite edge. Give just that
+  // border a padded view between full searches.
+  if (options?.edge && !options.search) {
+    const tile = Math.min(side * 0.65, width, height);
+    const x = options.edge.right ? width - tile * 0.81 : -tile * 0.19;
+    const y = Math.max(0, Math.min(height - tile, options.edge.y - tile / 2));
+    full.push(...await scan({ x, y, side: tile }));
+  }
+  // The animation tracker associates detections across frames and verifies
+  // sparse landmarks against the pixels. Return all proposals in source space.
+  if (options) return full.sort((a, b) => b.confidence - a.confidence);
+
   // Give small detections a larger share of the model input before reading
   // their feature positions. Match the refinement back to the same face.
   if (best && Math.sqrt(best.area) < side * 0.44) {
@@ -108,4 +123,4 @@ async function detect(image) {
   }
   return best ? { anchors: best.anchors, confidence: best.confidence } : null;
 }
-window.ClownLandmarks = { detect };
+window.ClownLandmarks = { detect, detectMany: (image, options = {}) => detect(image, options) };

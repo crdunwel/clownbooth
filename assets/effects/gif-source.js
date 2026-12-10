@@ -127,7 +127,7 @@
     }
   }
 
-  async function readGifSource(file) {
+  async function readGifSource(file, signal) {
     if (file.size > 40 * 1024 * 1024) throw new Error('Choose a GIF under 40 MB to edit on this device.');
     const source = parse(file, new Uint8Array(await file.arrayBuffer()));
     const scale = Math.min(1, previewEdge / Math.max(source.width, source.height));
@@ -139,9 +139,14 @@
 
     // Each iterator owns its compositor so a cancelled preview and a new export
     // can overlap. Only completed composite frames can enter the shared cache.
-    async function* frames() {
+    async function* frames(signal, indices) {
+      const wanted = indices && new Set(indices);
+      const last = wanted ? Math.min(frameCount - 1, Math.max(-1, ...wanted)) : frameCount - 1;
       if (cache?.length === frameCount) {
-        for (const [index, image] of cache.entries()) yield { canvas: image, delay: delays[index], index };
+        for (let index = 0; index <= last; index++) {
+          signal?.throwIfAborted();
+          if (!wanted || wanted.has(index)) yield { canvas: cache[index], delay: delays[index], index };
+        }
         return;
       }
       const composite = canvas(source.width, source.height);
@@ -151,7 +156,9 @@
       if (scaled) scaled.globalCompositeOperation = 'copy';
       let saved;
       try {
-        for (const [index, frame] of source.list.entries()) {
+        for (let index = 0; index <= last; index++) {
+          signal?.throwIfAborted();
+          const frame = source.list[index];
           if (frame.disposal === 3) {
             // Save just the rectangle that this frame is about to change.
             saved ??= canvas(1, 1);
@@ -160,9 +167,12 @@
             saved.getContext('2d').drawImage(composite, -frame.left, -frame.top);
           }
           await drawPatch(ctx, frame);
-          if (scaled) scaled.drawImage(composite, 0, 0, width, height);
-          const image = cache ? (cache[index] ??= copy(output)) : output;
-          yield { canvas: image, delay: frame.delay, index };
+          signal?.throwIfAborted();
+          if (cache || !wanted || wanted.has(index)) {
+            if (scaled) scaled.drawImage(composite, 0, 0, width, height);
+            const image = cache ? (cache[index] ??= copy(output)) : output;
+            if (!wanted || wanted.has(index)) yield { canvas: image, delay: frame.delay, index };
+          }
 
           if (frame.disposal === 2 || frame.disposal === 3) {
             // Browsers restore disposed GIF rectangles to transparent pixels.
@@ -180,7 +190,7 @@
 
     // Keep the placement reference independent of iterator and paint lifetimes.
     let poster;
-    for await (const frame of frames()) { poster = copy(frame.canvas); break; }
+    for await (const frame of frames(signal, [0])) { poster = copy(frame.canvas); break; }
     return { width, height, frameCount, delays, repeat: source.repeat, poster, frames };
   }
 

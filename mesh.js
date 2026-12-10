@@ -204,6 +204,91 @@
     return faces.sort((a, b) => eyeSpan(b) - eyeSpan(a));
   }
 
+  function orientFace(face) {
+    const {leftEye, rightEye, mouth} = face.anchors;
+    const dx = rightEye.x-leftEye.x, dy = rightEye.y-leftEye.y;
+    if (dx*(mouth.y-leftEye.y)-dy*(mouth.x-leftEye.x) < 0) {
+      [face.anchors.leftEye,face.anchors.rightEye] = [rightEye,leftEye];
+      [face.blinkLeft,face.blinkRight] = [face.blinkRight,face.blinkLeft];
+      face.swapped = !face.swapped;
+    }
+    return face;
+  }
+
+  // Some rotated portraits yield a confident but anatomically wrong upright
+  // mesh. Agreeing measurements after a quarter turn help distinguish these
+  // from real arrivals. Between discovery frames reuse the last useful angle.
+  async function animationDetect(source, {search=false,rotation=0} = {}, signal) {
+    const task = await model('IMAGE');
+    signal?.throwIfAborted();
+    const {width,height} = source;
+    const angles = [...new Set(search ? [rotation,0,90,-90,180] : [rotation,0])];
+    let canvas;
+    const groups = [];
+    for (const angle of angles) {
+      let input = source, inverse = point => point;
+      if (angle) {
+        const scale = Math.min(1,512/Math.max(width,height));
+        const quarter = Math.abs(angle) === 90;
+        canvas ||= document.createElement('canvas');
+        canvas.width = Math.max(1,Math.round(scale*(quarter ? height : width)));
+        canvas.height = Math.max(1,Math.round(scale*(quarter ? width : height)));
+        const ctx = canvas.getContext('2d');
+        ctx.translate(canvas.width/2,canvas.height/2);
+        ctx.rotate(angle*Math.PI/180);
+        ctx.scale(scale,scale);
+        ctx.drawImage(source,-width/2,-height/2);
+        const cos = Math.round(Math.cos(angle*Math.PI/180)), sin = Math.round(Math.sin(angle*Math.PI/180));
+        inverse = p => {
+          const x = (p.x-canvas.width/2)/scale, y = (p.y-canvas.height/2)/scale;
+          const result = {x:width/2+cos*x+sin*y,y:height/2-sin*x+cos*y};
+          if (p.z !== undefined) result.z = p.z/scale;
+          return result;
+        };
+        input = canvas;
+      }
+      const detected = readFaces(task.detect(input),0,0,input.width,input.height);
+      for (const observation of detected) {
+        orientFace(observation);
+        const {leftEye,rightEye} = observation.anchors;
+        const roll = Math.abs(Math.atan2(rightEye.y-leftEye.y,rightEye.x-leftEye.x));
+        if (angle) {
+          observation.mesh = observation.mesh.map(inverse);
+          for (const key of features) observation.anchors[key] = inverse(observation.anchors[key]);
+        }
+        observation.scanRotation = angle;
+        const choice = {face:observation,roll};
+        const group = groups.find(g => g.some(other => sameFace(observation,other.face)));
+        if (group) group.push(choice);
+        else groups.push([choice]);
+      }
+      if (search && angle !== angles.at(-1)) {
+        await new Promise(resolve => setTimeout(resolve,0));
+        signal?.throwIfAborted();
+      }
+    }
+    const faces = [];
+    for (const group of groups) {
+      // A new face seen in a rotated view needs an independent observation.
+      // An already confirmed orientation can continue on its own between scans.
+      if (!group.some(c => c.face.scanRotation === 0 || c.face.scanRotation === rotation) && group.length < 2) continue;
+      function cost(candidate) {
+        let agreement = 0;
+        const {anchors} = candidate.face;
+        for (const other of group) {
+          const d = Math.max(1,eyeSpan(candidate.face));
+          const error = features.reduce((sum,key) => sum + Math.hypot(anchors[key].x-other.face.anchors[key].x,
+            anchors[key].y-other.face.anchors[key].y),0)/(4*d);
+          agreement += Math.max(0,1-2*error);
+        }
+        return candidate.roll - 1.5*agreement;
+      }
+      group.sort((a,b) => cost(a)-cost(b));
+      faces.push(group[0].face);
+    }
+    return faces.sort((a,b) => eyeSpan(b)-eyeSpan(a)).slice(0,8);
+  }
+
   function closeVideo() {
     const task = engines.get('VIDEO');
     engines.delete('VIDEO');
@@ -297,5 +382,5 @@
     return reference;
   }
 
-  window.ClownMesh = { detect, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
+  window.ClownMesh = { detect, animationDetect, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
 })();

@@ -555,10 +555,15 @@
       layer.transform(dx, dy, -dy, dx, 0, 0);
       layer.globalAlpha *= Math.min(intensity, 1);
       if (mesh) layer.clip(mesh.skin, 'evenodd');
+      const noseOpacity = bounded(sizes?.noseOpacity ?? 1, 0, 1);
+      // An eye-only detection cannot establish which lower-face pixels are skin.
+      layer.save();
+      layer.globalAlpha *= noseOpacity;
       const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
       wash(layer, localNose.x * 0.55, localMouth.y * 0.29, 0.97, Math.max(0.95, localMouth.y + 0.50),
         [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
       if (style !== 'pierrot') cheeks(layer, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks), mesh);
+      layer.restore();
       for (const [i,side] of [-1,1].entries()) {
         const size = sizeFactor(i ? sizes?.rightEye : sizes?.leftEye);
         const eye = mesh?.eyes[i];
@@ -573,7 +578,10 @@
         else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
         layer.restore();
       }
-      paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light);
+      if (noseOpacity > 0) {
+        layer.globalAlpha *= noseOpacity;
+        paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light);
+      }
       layer.restore();
     }, source, overlayOnly);
   }

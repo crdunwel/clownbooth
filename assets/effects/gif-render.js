@@ -330,123 +330,231 @@
   }
 
   function packMesh(face, previous) {
+    if (!face.mesh) return {anchors:face.anchors, sparse:true, mouthOpacity:face.mouthOpacity, noseOpacity:face.noseOpacity};
     const data = new Float32Array(face.mesh.length*3);
     face.mesh.forEach((p,i) => { data[3*i]=p.x; data[3*i+1]=p.y; data[3*i+2]=p.z; });
     steadyLips(data, face.anchors, previous);
-    return {anchors:face.anchors, swapped:face.swapped, data};
+    return {anchors:face.anchors, swapped:face.swapped, scanRotation:face.scanRotation, data};
   }
 
   function unpackMesh(track, fallback) {
+    if (track.sparse) return window.ClownMesh.referenceFace();
     if (!track.data) return fallback;
     const mesh = Array.from({length:track.data.length/3}, (_,i) =>
       ({x:track.data[3*i], y:track.data[3*i+1], z:track.data[3*i+2]}));
     return {anchors:track.anchors, swapped:track.swapped, mesh};
   }
 
-  function tracker(source, faces) {
-    // A hand-placed fit tracks its own features when the original guess was
-    // approximate or the user explicitly selected a different subject.
-    const meshFaces = faces.map(face => face.geometry?.mesh && !face.geometry.inferred &&
-      Math.hypot(face.anchors.nose.x-face.guideAnchors.nose.x, face.anchors.nose.y-face.guideAnchors.nose.y)
-      < Math.max(8, span(face.guideAnchors)*1.4));
-    const bases = faces.map((face,i) => meshFaces[i] ? face.guideAnchors : face.anchors);
+  function sceneChanged(before, after) {
+    if (!before) return false;
+    let sum = 0, changed = 0, samples = 0;
+    for (let i = 0; i < after.length; i += 7) {
+      const delta = Math.abs(before[i]-after[i]);
+      sum += delta;
+      if (delta > 24) changed++;
+      samples++;
+    }
+    return sum > 32*samples && changed > 0.33*samples;
+  }
+
+  // Sample the same face-relative locations at different scales and angles.
+  // This gives the matcher some appearance evidence when two people cross or
+  // a cut makes their old screen coordinates meaningless.
+  function appearance(anchors, gray, w, h, sx, sy) {
+    const {leftEye, rightEye, nose} = anchors;
+    const dx = rightEye.x-leftEye.x, dy = rightEye.y-leftEye.y;
+    const down = Math.sign(dx*(nose.y-leftEye.y)-dy*(nose.x-leftEye.x)) || 1;
+    const values = [];
+    for (let row = -2; row <= 4; row++) for (let col = -3; col <= 3; col++) {
+      const along = 0.5 + col*0.22, below = down*row*0.27;
+      const x = Math.round((leftEye.x+along*dx-below*dy)*sx);
+      const y = Math.round((leftEye.y+along*dy+below*dx)*sy);
+      values.push(x >= 0 && x < w && y >= 0 && y < h ? gray[y*w+x] : -1);
+    }
+    return values;
+  }
+
+  function appearanceError(a, b) {
+    if (!a || !b) return 1;
+    let count = 0, sa = 0, sb = 0, aa = 0, bb = 0, ab = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] < 0 || b[i] < 0) continue;
+      count++; sa += a[i]; sb += b[i];
+      aa += a[i]*a[i]; bb += b[i]*b[i]; ab += a[i]*b[i];
+    }
+    const energy = Math.sqrt(Math.max(0, count*aa-sa*sa)*Math.max(0,count*bb-sb*sb));
+    return count >= 18 && energy > count*count*64 ? 1-(count*ab-sa*sb)/energy : 1;
+  }
+
+  // Sparse illustration fits can agree on both eyes while extrapolating very
+  // different noses. Never paint the same eye pair twice on a transition.
+  function overlapsFace(a, b) {
+    if (window.ClownMesh.sameFace(a,b)) return true;
+    const left = a.anchors, right = b.anchors;
+    const small = Math.min(span(left),span(right)), large = Math.max(span(left),span(right));
+    if (small < large*0.48) return false;
+    const eyeCenterX = left.leftEye.x + left.rightEye.x - right.leftEye.x - right.rightEye.x;
+    const eyeCenterY = left.leftEye.y + left.rightEye.y - right.leftEye.y - right.rightEye.y;
+    return Math.hypot(eyeCenterX,eyeCenterY) < small*0.95;
+  }
+
+  function tracker(source, faces, discoverFaces) {
+    const manual = faces.map(face => Boolean(face.manuallyPlaced));
+    const bases = faces.map(face => {
+      const guide = face.guideAnchors;
+      if (guide && (face.detected || (face.geometry?.mesh && !face.geometry.inferred)) &&
+          Math.hypot(face.anchors.nose.x-guide.nose.x, face.anchors.nose.y-guide.nose.y) < Math.max(8,span(guide)*1.4)) return guide;
+      return face.anchors;
+    });
     const referenceIndex = source.fitFrameIndex ?? 0;
-    // If the sparse fitting pass missed a brief appearance, keep looking as
-    // the video renders. A user who marked a face explicitly can track it by hand.
-    const searchForFace = source.kind === 'video' && source.fitDetected === false &&
-      faces.length === 1 && !faces[0].manuallyPlaced;
-    const signature = JSON.stringify([bases, referenceIndex, searchForFace, meshFaces]);
+    const placeholder = source.fitDetected === false && faces.length === 1 && !manual[0];
+    const signature = JSON.stringify([bases, manual, referenceIndex, placeholder, discoverFaces]);
     let cache = trackingCache.get(source);
     if (!cache || cache.signature !== signature) {
       cache = {signature, frames:[]};
       trackingCache.set(source,cache);
     }
-    let useModel = searchForFace || meshFaces.some(Boolean);
-    let last = bases;
-    let visible = faces.map(() => false);
-    const references = faces.map(() => null);
-    const gaps = faces.map(() => 0);
-    let prevGray;
+    const allCached = cache.frames.length === source.frameCount;
+    const references = [], identities = [], gaps = [];
+    let previous = [], prevGray, rotation = 0;
     const ratio = Math.min(1, 224/Math.max(source.width,source.height));
     const w = Math.max(1, Math.round(source.width*ratio)), h = Math.max(1, Math.round(source.height*ratio));
+    const sx = w/source.width, sy = h/source.height;
     const small = surface(w,h,true);
     small.globalCompositeOperation = 'copy';
-    const allCached = cache.frames.length === source.frameCount;
+
+    if (!allCached && referenceIndex > 0 && source.fitPoster && !placeholder) {
+      const posterGray = grayscale(source.fitPoster,small);
+      bases.forEach((anchors,i) => { identities[i] = appearance(anchors,posterGray,w,h,sx,sy); });
+    }
 
     async function follow(canvas,index,signal) {
       if (allCached) return cache.frames[index];
       const gray = grayscale(canvas, small);
+      const cut = sceneChanged(prevGray, gray);
+      const atFit = index === referenceIndex && !placeholder;
+      const priorAppearance = references.map(ref => ref?.appearance);
+      if (cut) references.fill(null);
       let tracks = cache.frames[index];
-      if (!tracks && index === referenceIndex && !searchForFace) {
-        tracks = bases.map(anchors => ({anchors, visible:true}));
-      }
       if (!tracks) {
-        const predictions = last.map((anchors,i) => visible[i]
-          ? predict(anchors, prevGray, gray, w, h, w/source.width, h/source.height)
-          : {anchors, matched:false});
+        const slots = Math.max(bases.length, previous.length);
+        const predictions = Array.from({length:slots}, (_,i) => {
+          const old = previous[i];
+          const anchors = (atFit && bases[i]) || old?.anchors || bases[i];
+          if (!old?.visible || cut || atFit) return {anchors};
+          return predict(anchors, prevGray, gray, w, h, sx, sy);
+        });
         let candidates = [];
-        if (useModel) {
-          try { candidates = await window.ClownMesh.detect(canvas,'FRAME'); }
-          catch { useModel = false; }
-          signal.throwIfAborted();
-        }
+        try {
+          const search = !index || cut || atFit || index % 4 === 0;
+          candidates = window.ClownPhoto?.animationFaces
+            ? await window.ClownPhoto.animationFaces(canvas,signal,{search,rotation:cut ? 0 : rotation})
+            : await window.ClownMesh.detect(canvas,'FRAME');
+        } catch { signal.throwIfAborted(); }
+        signal.throwIfAborted();
+        candidates = candidates.filter((face,j) => !candidates.slice(0,j).some(other => overlapsFace(face,other)));
+        const looks = candidates.map(face => appearance(face.anchors,gray,w,h,sx,sy));
         const pairs = [];
         predictions.forEach(({anchors},i) => {
-          if (!meshFaces[i] && !searchForFace) return;
+          if (i >= bases.length && (!previous[i]?.visible && gaps[i] > 2 || cut || atFit)) return;
           candidates.forEach((candidate,j) => {
-            const scale = span(candidate.anchors)/Math.max(1,span(anchors));
-            const distance = Math.hypot(candidate.anchors.nose.x-anchors.nose.x, candidate.anchors.nose.y-anchors.nose.y);
-            const cost = distance/Math.max(8,span(anchors)) + Math.abs(Math.log(scale));
-            // A solo portrait can cut straight to a different framing. With
-            // several faces, require proximity to retain their assigned styles.
-            if (cost < 1.95 || (faces.length === 1 && candidates.length === 1)) pairs.push({i,j,cost});
+            const eyeSpan = Math.max(1,span(anchors)), newSpan = Math.max(1,span(candidate.anchors));
+            const separation = Math.hypot(candidate.anchors.nose.x-anchors.nose.x, candidate.anchors.nose.y-anchors.nose.y);
+            const local = separation/Math.max(8,eyeSpan,newSpan) + Math.abs(Math.log(newSpan/eyeSpan));
+            const error = Math.min(appearanceError(priorAppearance[i],looks[j]), appearanceError(identities[i],looks[j]));
+            const acquainted = Boolean(identities[i] || references[i]);
+            const discontinuity = cut || (!atFit && (gaps[i] > 3 || (index < referenceIndex && !references[i])));
+            // At the editor's chosen frame the four anchors define the wearer.
+            // On a new shot require face-relative evidence before transferring
+            // that person's edits. Other people can start their own tracks.
+            if (atFit && local > 1.25) return;
+            if (!atFit && acquainted && discontinuity && error > 0.40 && (cut || !overlapsFace({anchors},candidate))) return;
+            const firstDetection = placeholder && i === 0 && !acquainted;
+            if (!firstDetection && local > 1.75 && (i >= bases.length || error > 0.32)) return;
+            const unregistered = i >= bases.length ? 0.35 : 0;
+            pairs.push({i,j,cost:atFit ? local : Math.min(3,local)*0.55 + error + unregistered});
           });
         });
         const matches = new Map(), used = new Set();
         for (const {i,j} of pairs.sort((a,b) => a.cost-b.cost)) {
-          if (!matches.has(i) && !used.has(j)) { matches.set(i,candidates[j]); used.add(j); }
+          if (!matches.has(i) && !used.has(j)) { matches.set(i,j); used.add(j); }
         }
-        tracks = predictions.map(({anchors,matched,support},i) => {
-          if (matches.has(i)) return {...packMesh(matches.get(i), cache.frames[index-1]?.[i]), visible:true};
-          const previous = last[i];
-          if (references[i] && (nearEdge(previous, source.width, source.height) || nearEdge(anchors, source.width, source.height))) {
-            const sx = w/source.width, sy = h/source.height;
-            // A small complete face can have three independent landmark matches
-            // while the area around a single eye is too small to track separately.
+        tracks = predictions.map(({anchors, matched, support},i) => {
+          const j = matches.get(i), old = previous[i];
+          if (atFit && i < bases.length) {
+            // A hand placement is authoritative even when the detector nearby
+            // has a different idea of the four points.
+            const fit = faces[i], candidate = candidates[j];
+            return {anchors:bases[i], visible:true, measured:true,
+              scanRotation:candidate?.scanRotation ?? fit.geometry?.scanRotation,
+              noseOpacity:candidate?.noseOpacity ?? fit.noseOpacity, mouthOpacity:candidate?.mouthOpacity ?? fit.mouthOpacity};
+          }
+          const ref = references[i], candidate = candidates[j];
+          const boundary = ref && !cut && (nearEdge(anchors,source.width,source.height) || nearEdge(ref.anchors,source.width,source.height));
+          // A four-point detector can confidently invent a second eye when a
+          // real one leaves the image. Prefer matching the visible parts of the
+          // last full mesh to the current pixels in that case.
+          const preferPartial = boundary && ref.shape?.data && !candidate?.mesh;
+          if (candidate && !preferPartial) {
+            return {...packMesh(candidate, !cut && old?.visible ? old : null), visible:true, measured:true};
+          }
+          if (boundary) {
             const smallFullFit = support >= 3 && span(anchors)*sx < 18 && features.every(k => {
               const x = anchors[k].x*sx, y = anchors[k].y*sy;
               return Math.min(x, y, w-x, h-y) >= 4;
             });
-            const estimate = smallFullFit ? anchors : gaps[i] < 3 && followPartial(references[i], previous, gray, w, h, sx, sy);
-            const overlaps = estimate && [...matches.values()].some(face => window.ClownMesh.sameFace({anchors:estimate}, face));
-            const show = Boolean(estimate && !overlaps);
-            return {anchors:show ? estimate : previous, visible:show, partial:true, shape:references[i].shape};
+            const estimate = smallFullFit ? anchors : (gaps[i] || 0) < 3 &&
+              followPartial(ref, old?.anchors || anchors, gray, w, h, sx, sy);
+            const competes = estimate && candidates.some(face =>
+              (!preferPartial || face.mesh) && overlapsFace({anchors:estimate},face));
+            if (estimate && !competes) {
+              if (preferPartial) candidates.forEach((face,k) => {
+                if (!face.mesh && overlapsFace({anchors:estimate},face)) used.add(k);
+              });
+              return {anchors:estimate, visible:true, partial:true, shape:ref.shape,
+                noseOpacity:ref.noseOpacity, mouthOpacity:Math.min(ref.mouthOpacity,mouthSupport(ref,estimate,gray,w,h,sx,sy))};
+            }
           }
-          const holdManual = !searchForFace && index >= referenceIndex && (!useModel || !meshFaces[i]);
-          return {anchors, visible:matched || holdManual};
-        });
-        tracks.forEach((track,i) => {
-          if (track.visible && !track.data && references[i] && (track.partial || meshFaces[i] || searchForFace)) {
-            track.mouthOpacity = mouthSupport(references[i], track.anchors, gray, w, h, w/source.width, h/source.height);
+          if (candidate && !old?.visible) return {...packMesh(candidate), visible:true, measured:true};
+          // Allow a brief model dropout between discovery scans. Manual points
+          // can keep tracking longer while multiple local patches still agree.
+          if (!cut && ref && matched && (manual[i] || index-ref.index <= 5) &&
+              !candidates.some(face => overlapsFace({anchors},face))) {
+            return {anchors, visible:true, shape:ref.shape, noseOpacity:ref.noseOpacity,
+              mouthOpacity:Math.min(ref.mouthOpacity,mouthSupport(ref,anchors,gray,w,h,sx,sy))};
           }
+          return {anchors, visible:false};
         });
-      }
-      cache.frames[index] = tracks;
-      tracks.forEach((track,i) => {
-        if (track.visible && !track.partial && (track.data || index === referenceIndex || !meshFaces[i])) {
-          references[i] = {gray, anchors:track.anchors, shape:track.data ? track : null};
+        if (discoverFaces) {
+          for (let j = 0; j < candidates.length; j++) {
+            if (used.has(j) || tracks.some(t => t.visible && overlapsFace(t,candidates[j]))) continue;
+            let i = tracks.findIndex((t,k) => k >= bases.length && !t.visible);
+            if (i === -1) i = tracks.length;
+            if (i >= bases.length + 8) break;
+            tracks[i] = {...packMesh(candidates[j]), visible:true, measured:true};
+          }
         }
-        gaps[i] = track.visible ? 0 : gaps[i]+1;
+        cache.frames[index] = tracks;
+      }
+      tracks.forEach((track,i) => {
+        if (track.measured) {
+          const sample = appearance(track.anchors,gray,w,h,sx,sy);
+          references[i] = {gray, anchors:track.anchors, appearance:sample, shape:track.data || track.sparse ? track : null, noseOpacity:track.noseOpacity,
+            mouthOpacity:track.mouthOpacity ?? 1, index};
+          if (i < bases.length && (!identities[i] || atFit)) identities[i] = sample;
+        }
+        gaps[i] = track.visible ? 0 : (gaps[i] || 0)+1;
       });
-      last = tracks.map(t => t.anchors);
-      visible = tracks.map(t => t.visible);
+      rotation = tracks.find(track => track.visible && track.scanRotation != null)?.scanRotation ?? (cut ? 0 : rotation);
+      previous = tracks;
       prevGray = gray;
       return tracks;
     }
     return {bases, follow};
   }
 
-  async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces, signal}, movie = false) {
+  async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces,
+    discoverFaces = true, newFaceLook = faces[0], onFaceCount, signal}, movie = false) {
     signal.throwIfAborted();
     // GIF palettes are expensive on long clips. MP4 encodes full-color,
     // even-sized frames at the editor's working resolution.
@@ -474,7 +582,9 @@
       }
       return {...face,sizes,trackIndex:subjects.indexOf(face)};
     });
-    const motion = subjects.length ? tracker(source, subjects) : null;
+    const discover = discoverFaces && Boolean(faces.length);
+    const motion = subjects.length ? tracker(source, subjects, discover) : null;
+    let maxFaces = 0;
     const followBody = body && bodyTracker(source, body);
     for await (const {canvas, delay, index} of source.frames(signal)) {
       signal.throwIfAborted();
@@ -489,10 +599,21 @@
         signal.throwIfAborted();
         if (pose) window.ClownBodyArt.draw(paint, pose, body.look, body.intensity);
       }
+      if (onFaceCount) {
+        const count = tracks.filter(t => t.visible).length;
+        if (count > maxFaces) { maxFaces = count; onFaceCount(count); }
+      }
+      for (let i=tracks.length-1; discover && i>=subjects.length; i--) {
+        const track = tracks[i];
+        if (!track.visible || !newFaceLook || newFaceLook.intensity <= 0) continue;
+        window.ClownPaint.draw(paint,track.anchors,newFaceLook.look,newFaceLook.intensity/100,
+          {mouthOpacity:track.mouthOpacity ?? 1,noseOpacity:track.noseOpacity ?? 1},unpackMesh(track.shape || track,window.ClownMesh.referenceFace()),canvas);
+      }
       for (let i=styles.length-1; i>=0; i--) {
         const face = styles[i], track = tracks[face.trackIndex];
         if (!track.visible || face.intensity <= 0) continue;
         const anchors = fitPoints(motion.bases[face.trackIndex],face.anchors,track.anchors,face.rotation);
+        face.sizes.noseOpacity = track.noseOpacity ?? 1;
         face.sizes.mouthOpacity = track.mouthOpacity ?? 1;
         window.ClownPaint.draw(paint,anchors,face.look,face.intensity/100,face.sizes,
           unpackMesh(track.shape || track,face.geometry),canvas);

@@ -176,6 +176,7 @@
         Math.floor((index + 0.5) * movie.frameCount / preview.frameCount));
       movie.fitFrameIndex = movie.fromPreviewFrame(preview.fitFrameIndex || 0);
       movie.fitDetected = preview.fitDetected;
+      movie.fitPoster = preview.fitPoster;
       return movie;
     };
     return preview;

@@ -115,7 +115,7 @@
         const selected = face === subject;
         const base = selected ? baseSizes : face.baseSizes;
         const edits = selected ? adjustments : face.adjustments;
-        const sizes = {};
+        const sizes = {noseOpacity:face.noseOpacity, mouthOpacity:face.mouthOpacity};
         for (const feature of [...featureNames, 'cheeks']) {
           sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
         }
@@ -196,7 +196,7 @@
       loadAnimationScript('gif-render.js'),
     ]);
     signal.throwIfAborted();
-    return isGif ? window.ClownGifSource.readGifSource(file) : window.ClownVideoSource.readVideoSource(file, signal);
+    return isGif ? window.ClownGifSource.readGifSource(file, signal) : window.ClownVideoSource.readVideoSource(file, signal);
   }
 
   function clearGifJob() {
@@ -272,11 +272,11 @@
         subject, subjects:subject ? current.faces : undefined,
         look:wearer.look, intensity:wearer.intensity / 100};
     }
-    // A clip can acquire a face after the fitting pass. The video tracker
-    // keeps those early empty frames clean until it finds a subject.
-    const useFaces = after && current.useFacePaint && (hasFaceFit() || current.animation.kind === 'video');
+    const useFaces = after && current.useFacePaint;
     return {frame:snapshot(print), photoRect:{...printImageRect}, faces:useFaces ? [...facesInView()] : [],
-      subjects:useFaces ? [...current.faces] : body?.subjects, body, signal};
+      subjects:useFaces ? [...current.faces] : body?.subjects,
+      discoverFaces:useFaces && current.modeOverride !== false,
+      newFaceLook:{look:activeFace.look, intensity:activeFace.intensity}, body, signal};
   }
 
   function prepareGif() {
@@ -288,6 +288,14 @@
       try {
         const blob = await window.ClownGifRender.encode(current.animation, {
           ...renderOptions(job.controller.signal),
+          onFaceCount(count) {
+            if (gifJob !== job || count <= current.animationMaxFaces) return;
+            current.animationMaxFaces = count;
+            if (count > 1 && current.modeOverride == null && !current.group) {
+              current.group = true;
+              refreshGroupControls();
+            }
+          },
           onFrame(done, total) {
             const percent = Math.floor(100 * done / total);
             if (gifJob === job && job.percent !== percent) {
@@ -314,7 +322,7 @@
   }
 
   function originalPrint() {
-    return !after || (!current.useBodyArt && !(current.useFacePaint && (hasFaceFit() || current.animation?.kind === 'video')));
+    return !after || (!current.useBodyArt && !(current.useFacePaint && (hasFaceFit() || current.animation)));
   }
 
   function draw() {
@@ -358,6 +366,7 @@
       anchors:result.anchors, guideAnchors:result.anchors, rotation:0, adjustments:{},
       geometry:result.mesh ? result : window.ClownMesh.referenceFace(),
       look:looks[(firstLook + index) % looks.length], intensity:el('amount').valueAsNumber,
+      noseOpacity:result.noseOpacity, mouthOpacity:result.mouthOpacity,
       baseSizes, detected, manuallyPlaced:false
     };
   }
@@ -369,6 +378,7 @@
     clearGifJob();
     const bodyOnly = bodyArtEnabled && Boolean(bodyPose && !detected);
     current = {source, name, isSample, detected, pickedLook:false, faces, group:faces.length > 1, animation,
+      modeOverride:null, animationMaxFaces:detected ? faces.length : 0,
       bodyPose, bodyReference:source, bodyFrameIndex:animation?.fitFrameIndex || 0,
       useFacePaint:!bodyOnly, useBodyArt:bodyOnly};
     activeFace = faces[0];
@@ -437,7 +447,7 @@
           Object.assign(activeFace, {anchors:result.anchors, guideAnchors:result.anchors,
             geometry:result, baseSizes:size, detected:true});
           portrait.detected = true;
-          if (portrait.animation?.kind === 'video') portrait.animation.fitDetected = true;
+          if (portrait.animation) portrait.animation.fitDetected = true;
         } else {
           portrait.faces.push(createFace(result, portrait.faces.length, true, size));
         }
@@ -461,6 +471,7 @@
     if (!current || current.isSample) return;
     stopGroupSearch();
     current.group = !current.group;
+    current.modeOverride = current.group;
     refreshGroupControls();
     compare(after);
     if (current.group && current.faces.length === 1 && !current.groupScanned) findGroupFaces(current);
@@ -672,17 +683,18 @@
       signal.throwIfAborted();
       const source = animation ? animation.poster : await window.ClownPhoto.load(file);
       signal.throwIfAborted();
-      el('notice').textContent = 'Finding eyes, nose, and mouth…';
+      el('notice').textContent = animation ? 'Finding faces across the clip…' : 'Finding eyes, nose, and mouth…';
       // Give the progress message a frame before cached detection starts CPU work.
       await new Promise(resolve => setTimeout(resolve, 20));
       signal.throwIfAborted();
-      const fit = animation?.kind === 'video'
-        ? await window.ClownPhoto.fitVideo(animation, signal)
+      const fit = animation
+        ? await window.ClownPhoto.fitAnimation(animation, signal)
         : await window.ClownPhoto.fit(source, false, signal);
       signal.throwIfAborted();
       await findBodyOnlyFit(source, animation, fit, signal);
       signal.throwIfAborted();
-      if (animation?.kind === 'video') {
+      if (animation) {
+        animation.fitPoster = fit.poster || source;
         animation.fitFrameIndex = fit.fitFrameIndex;
         animation.fitDetected = fit.detected === true;
       }
@@ -732,6 +744,7 @@
   function updateGroupHint(playing) {
     let hint;
     if (current.groupSearch) hint = 'Looking for smaller faces…';
+    else if (current.animationMaxFaces > current.faces.length) hint = 'Other faces are painted as they appear.';
     else if (!hasFaceFit()) hint = 'Choose Add face to mark the first person.';
     else if (current.faces.length === 1) hint = 'One face marked. Use Add face for anyone missing.';
     else hint = 'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' + current.faces.length +
@@ -1164,7 +1177,7 @@
       activeFace = newFace;
       if (newFace.detected) {
         current.detected = true;
-        if (current.animation?.kind === 'video') current.animation.fitDetected = true;
+        if (current.animation) current.animation.fitDetected = true;
       }
       newFace = null;
     }
