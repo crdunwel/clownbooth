@@ -143,6 +143,123 @@
     return Object.fromEntries(features.map(k => [k,{x:last[k].x+best.x/sx, y:last[k].y+best.y/sy}]));
   }
 
+  function exitEyeTemplate(reference, eye, i, right, w, h, sx, sy) {
+    const origin=reference.anchors[eye], d=span(reference.anchors)*sx;
+    let cx=origin.x, cy=origin.y, reach=d*.33;
+    const mesh=reference.shape?.data, pupil=reference.inkEyes?.[i];
+    if (mesh) {
+      const corners=(reference.shape.swapped ? 1-i : i) ? [263,362] : [33,133];
+      reach=Math.max(...corners.map(id=>(mesh[id*3]-cx)*sx*(right ? -1 : 1)));
+    } else if (pupil) {
+      reach=Math.min(d*.4,pupil.rx*d*1.7);
+    } else if (!reference.manual) {
+      // A sparse detector can place the point on the whites of a cartoon eye.
+      // Only refine it using the original, still visible dark pupil.
+      const measured=window.ClownDrawing?.findPupil?.({width:w,height:h,scale:sx,gray:reference.gray},origin,d/sx);
+      if (measured && Math.hypot(measured.x-cx,measured.y-cy)<.28*d/sx) {
+        cx+=(measured.x-cx)*.72;
+        cy+=(measured.y-cy)*.72;
+      }
+    }
+    const x=Math.round(cx*sx), y=Math.round(cy*sy);
+    // Mesh corners end at the lid opening. Lashes can extend past them,
+    // especially on drawings. Follow a continuous dark line only while there
+    // are lighter pixels both above and below it; a hairline alone cannot vote.
+    if (mesh) {
+      const band=Math.max(2,Math.round(d*.13)), flank=Math.max(2,Math.round(d*.16));
+      const limit=Math.min(d*.46,reach+d*.25);
+      for (let u=Math.max(1,Math.floor(reach));u<=limit;u++) {
+        const col=x+(right ? -u : u);
+        if (col<0 || col>=w || y-band-flank<0 || y+band+flank>=h) break;
+        let contrast=0;
+        for (let row=y-band;row<=y+band;row++) {
+          const k=row*w+col;
+          let above=0, below=0;
+          for (let v=1;v<=flank;v++) {
+            above=Math.max(above,reference.gray[k-v*w]);
+            below=Math.max(below,reference.gray[k+v*w]);
+          }
+          contrast=Math.max(contrast,Math.min(above,below)-reference.gray[k]);
+        }
+        if (contrast<32) break;
+        reach=Math.max(reach,u+.5);
+      }
+    }
+    const rx=Math.max(5,Math.round(d*.68)), ry=Math.max(5,Math.round(d*.46));
+    const stride=Math.max(1,Math.floor(d/22)), samples=[], lid=[];
+    for (let v=-ry;v<=ry;v+=stride) for (let u=-rx;u<=rx;u+=stride) {
+      const px=x+u, py=y+v;
+      if (px<0 || px>=w || py<1 || py>=h-1) continue;
+      const k=py*w+px, gradient=reference.gray[k+w]-reference.gray[k-w];
+      const sample={u,v,color:reference.gray[k],gradient};
+      samples.push(sample);
+      if (Math.abs(u)<=reach && Math.abs(v)<=d*.20 && Math.abs(gradient)>=18) lid.push(sample);
+    }
+    return {cx,cy,x,y,reach,samples,lid};
+  }
+
+  // Only the visible part of a measured eye can vote on the match. Test the
+  // signed edges on the eyelid first, then the wider patch to reject a similar
+  // line on hair or clothing. Never turn an inferred frame into the template.
+  function clippedEyeError(template, gray, w, h, x, y) {
+    let lidError=0, contrast=0, agree=0, count=0;
+    for (const p of template.lid) {
+      const px=x+p.u, py=y+p.v;
+      if (px<0 || px>=w || py<1 || py>=h-1) continue;
+      const k=py*w+px, gradient=gray[k+w]-gray[k-w];
+      lidError+=Math.abs(gray[k]-p.color)+.60*Math.abs(gradient-p.gradient);
+      contrast+=Math.abs(p.gradient);
+      if (gradient*Math.sign(p.gradient)>.35*Math.abs(p.gradient)) agree++;
+      count++;
+    }
+    // High-contrast lashes can change intensity during a fractional-pixel pan.
+    if (count<3 || agree<.60*count || lidError/count>Math.min(44,8+.60*contrast/count)) return Infinity;
+    const lidMean=lidError/count;
+    let total=0;
+    count=0;
+    for (const p of template.samples) {
+      const px=x+p.u, py=y+p.v;
+      if (px<0 || px>=w || py<1 || py>=h-1) continue;
+      const k=py*w+px, gradient=gray[k+w]-gray[k-w];
+      total+=Math.abs(gray[k]-p.color)+.35*Math.abs(gradient-p.gradient);
+      count++;
+    }
+    return count>=14 && total/count<=20 ? total/count+.55*lidMean : Infinity;
+  }
+
+  function followExitingEye(ref, old, gray, w, h, sx, sy) {
+    const a=ref.anchors, d=span(a)*sx;
+    if (d<10 || (!old?.visible && !old?.croppedEye)) return null;
+    const right=a.nose.x*sx>w/2, margin=x=>right ? w-1-x*sx : x*sx;
+    const eye=margin(a.leftEye.x)>margin(a.rightEye.x) ? 'leftEye' : 'rightEye';
+    if (!ref[eye+'Opacity'] || margin(old.anchors[eye].x)>1.15*d) return null;
+    const i=eye==='leftEye' ? 0 : 1, origin=a[eye];
+    const template=ref.exitTemplate ??= exitEyeTemplate(ref,eye,i,right,w,h,sx,sy);
+    const {cx,cy,x,y,reach}=template;
+    const last=old.anchors[eye];
+    const px=Math.round((last.x+(old.croppedEye ? 0 : cx-origin.x))*sx);
+    const py=Math.round((last.y+(old.croppedEye ? 0 : cy-origin.y))*sy);
+    const radius=Math.min(19,Math.max(5,Math.round(d*.65)));
+    let bestScore=Infinity, bestX, bestY;
+    for (let ty=Math.max(1,py-radius);ty<=Math.min(h-2,py+radius);ty++) {
+      for (let tx=px-radius;tx<=px+radius;tx++) {
+        const distance=right ? w-1-tx : tx;
+        if (distance < -reach+1 || distance>d*.62 || distance>margin(origin.x)-1) continue;
+        const score=clippedEyeError(template,gray,w,h,tx,ty)+Math.hypot(tx-px,ty-py)*.15;
+        if (score<bestScore) { bestX=tx; bestY=ty; bestScore=score; }
+      }
+    }
+    if (!Number.isFinite(bestScore)) return null;
+    const shiftX=(bestX-x)/sx, shiftY=(bestY-y)/sy;
+    const anchors=Object.fromEntries(features.map(k=>[k,{x:a[k].x+shiftX,y:a[k].y+shiftY}]));
+    // While other anatomy is still inside, keep the ordinary multi-feature fit.
+    if (features.some(k=>k!==eye && ref[k+'Opacity']>0 && margin(anchors[k].x)>=0)) return null;
+    anchors[eye]={x:cx+shiftX,y:cy+shiftY};
+    return {anchors,sparse:true,visible:true,partial:true,croppedEye:true,matchedFrame:ref.index,
+      profile:true,profileSpan:span(a),croppedEyeReach:reach/d,inkEyes:ref.inkEyes,leftEyeOpacity:+(i===0),
+      rightEyeOpacity:+(i===1),noseOpacity:0,mouthOpacity:0};
+  }
+
   function refineEntryReading(reading, ref, fit, eye, image, w, h, sx, sy) {
     if (reading.data || reading.inkEyes || reading.profile) return reading;
     const anchors={...reading.anchors}, inkEyes=[null,null];
@@ -418,7 +535,7 @@
   // towards the camera without permanently hiding an eye on later frames.
   function featureVisibility(face) {
     const profile = Boolean(face.profile), fallback = profile ? 0 : 1;
-    return {profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek, inkLips:face.inkLips, inkEyes:face.inkEyes,
+    return {profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek, croppedEyeReach:face.croppedEyeReach, inkLips:face.inkLips, inkEyes:face.inkEyes,
       leftEyeOpacity:face.leftEyeOpacity ?? fallback, rightEyeOpacity:face.rightEyeOpacity ?? fallback,
       noseOpacity:face.noseOpacity ?? fallback, mouthOpacity:face.mouthOpacity ?? fallback};
   }
@@ -696,6 +813,9 @@
             return {...packMesh(candidate, !cut && old?.visible ? old : null), visible:true, measured:true};
           }
           if (boundary) {
+            const exit=(gaps[i] || 0)<3 && followExitingEye(ref,old,gray,w,h,sx,sy);
+            if (exit && !candidates.some(face=>overlapsFace(exit,face))) return exit;
+            if (old?.croppedEye && !candidate) return {anchors,visible:false,croppedEye:old.croppedEye};
             const smallFullFit = support >= 3 && span(anchors)*sx < 18 && features.every(k => {
               const x = anchors[k].x*sx, y = anchors[k].y*sy;
               return Math.min(x, y, w-x, h-y) >= 4;
@@ -761,7 +881,7 @@
         if (track.measured) {
           const sample = appearance(track.anchors,gray,w,h,sx,sy);
           references[i] = {gray, anchors:track.anchors, appearance:sample, shape:track.data || track.sparse ? track : null,
-            ...featureVisibility(track), index};
+            ...featureVisibility(track), manual:atFit && manual[i], index};
           if (i < bases.length && (!identities[i] || atFit)) identities[i] = sample;
         }
         gaps[i] = track.visible ? 0 : (gaps[i] || 0)+1;
@@ -806,12 +926,16 @@
     if (cache.subjects.length<2) return;
     if (!cache.soloLooks) {
       const solo=cache.frames.map(row=>{
-        let slot=-1;
-        for (let i=0;i<row.length;i++) if (row[i]?.visible) {
-          if (slot>=0) return -2;
-          slot=i;
+        let solo=-1, remaining=-1;
+        for (const [slot,track] of row.entries()) {
+          if (!track?.visible) continue;
+          solo=solo===-1 ? slot : -2;
+          if (!track.croppedEye) remaining=remaining===-1 ? slot : -2;
         }
-        return slot;
+        // A departing eyelid still gets its own paint. When exactly one
+        // registered wearer remains in view, their look can carry into a crop.
+        if (solo===-2 && remaining>=0 && remaining<cache.subjects.length) return remaining;
+        return solo;
       });
       let last;
       cache.soloLooks=solo.map((slot,i)=>{
@@ -924,7 +1048,7 @@
     const hidden=pin.edit.hiddenFeatures;
     if (!hidden || !Object.keys(hidden).length) return hidden;
     const origin=pin.edit.guideAnchors;
-    const side=pin.person?.track.entranceFrame!=null || pin.edit.profile==null ? pin.person?.side ?? 0 :
+    const side=pin.person?.track.entranceFrame!=null || pin.person?.track.croppedEye || pin.edit.profile==null ? pin.person?.side ?? 0 :
       pin.edit.profile ? Math.sign((pin.edit.leftEyeOpacity||0)-(pin.edit.rightEyeOpacity||0)) : 0;
     const source={shape:anchorShape(origin),side};
     const view=target || {shape:anchorShape(anatomy),side:source.side};
@@ -1029,12 +1153,13 @@
             }
           }
         }
-        const side=track.profile ? Math.sign((track.leftEyeOpacity||0)-(track.rightEyeOpacity||0)) : 0;
         // At the crop edge most of the appearance grid can be outside the
         // image. A verified partial already matched this slot's measured eye
         // patches. The tracker clears its reference on cuts and replaces it
         // when it measures somebody else, even when it reuses the same slot.
         const matched=frames[track.matchedFrame]?.people[slot];
+        const profileSide=track.profile ? Math.sign((track.leftEyeOpacity||0)-(track.rightEyeOpacity||0)) : 0;
+        const side=track.croppedEye ? matched?.side ?? 0 : profileSide;
         const segment=matched?.segment ?? (continuous ? prev.segment : ++nextSegment);
         return {anchors,track,shape:anchorShape(anchors),sample,side,slot,segment};
       });

@@ -6,6 +6,26 @@ const {readFileSync} = require('node:fs');
 const inputSha256 = '9a951ef64801f35f94f543f0e908412055ec6654736cad3de7c957a7c6db05f8';
 const parts = ['leftEye', 'rightEye', 'nose', 'mouth'];
 
+// Runs in the review browser only for the matching input. The source has no
+// teal ink here. Count the Classic eye paint after GIF palette quantization.
+function installPixelCheck() {
+  window.inspectReviewFrame = (frame, output, report) => {
+    const number = frame.index+1;
+    if (number < 31 || number > 39) return;
+    const r = report.photoRect, sx = output.displayWidth/report.printWidth, sy = output.displayHeight/report.printHeight;
+    const x = Math.round(r.x*sx), y = Math.round((r.y+r.height*46/363)*sy);
+    const w = Math.round((r.x+r.width*40/320)*sx)-x, h = Math.round((r.y+r.height*100/363)*sy)-y;
+    const ctx = new OffscreenCanvas(w,h).getContext('2d');
+    ctx.drawImage(output,x,y,w,h,0,0,w,h);
+    const {data} = ctx.getImageData(0,0,w,h);
+    let count = 0;
+    for (let i=0; i<data.length; i+=4) {
+      if (data[i+1]-data[i]>24 && data[i+2]-data[i]>30 && data[i+1]>48) count++;
+    }
+    frame.encodedEyePaintPixels = count;
+  };
+}
+
 function check(report) {
   assert.equal(report.inputSha256, inputSha256, 'These labels belong to the original cartoon GIF. Check the input SHA-256.');
   assert.equal(report.decodedOutputFrames, 185, 'Downloaded GIF must decode to 185 displayed frames.');
@@ -73,6 +93,28 @@ function check(report) {
     visible(left,['rightEye','nose','mouth'],label+' left character');
     visible(right,parts,label+' right character');
   });
+  // The camera also bobs back toward her. A constant outward velocity or a
+  // center clamped to the image edge misses the visible tip of the eye.
+  // Approximate centers from the unpainted eye crop registered to frame 30.
+  const exitingEye = [[7,73],[-2,75],[6,70],[4,71],[3,71],[-6,73],[-9,75],[1,70]];
+  for (const [offset,[x,y]] of exitingEye.entries()) {
+    const number = 31+offset, label = 'Exiting eye, frame '+number;
+    const faces = report.frames[number-1].faces;
+    assert.equal(faces.length, 2, label+' expected both people');
+    const woman = faces.find(face => face.anchors.rightEye.x < width/2);
+    assert.ok(woman && woman.opacity.rightEye >= .2, label+' lost her visible eye');
+    for (const name of ['leftEye','nose','mouth']) {
+      assert.equal(woman.opacity[name], 0, label+' painted the cropped '+name);
+    }
+    const eye = woman.anchors.rightEye;
+    assert.ok(Math.hypot(eye.x-x,eye.y-y)<=8, label+' missed the edge of the eye');
+    assert.ok(report.frames[number-1].encodedEyePaintPixels > 0, label+' has no teal eye paint in the downloaded GIF; rerun evaluate-gif.cjs for pixel counts');
+  }
+  assert.equal(report.frames[38].encodedEyePaintPixels, 0, 'The colored eye paint should disappear on frame 39');
+  console.log('PASS Forward-tracked eye (frames 31–38)');
+  scene('Exit at the shot change',39,42,1,([face],label)=>{
+    assert.ok(face.anchors.rightEye.x > width/2, label+' expected only the remaining character');
+  });
   for (const number of [34,35,36,37,38]) {
     const right = report.frames[number-1].faces.find(face => face.anchors.nose.x > width/2);
     assert.ok(right?.inkLips, 'Pan, frame '+number+' lost the visible lip contour');
@@ -100,10 +142,13 @@ function check(report) {
   scene('Exposed mouth in rear view',131,185,1,([face],label)=>partial(face,['mouth'],label));
 }
 
-try {
-  if (process.argv.length !== 3) throw Error('Usage: node tests/check-cartoon-gif.cjs <frames.json>');
-  check(JSON.parse(readFileSync(process.argv[2],'utf8')));
-} catch (error) {
-  console.error(error.message);
-  process.exitCode=1;
+module.exports = {inputSha256, installPixelCheck};
+if (require.main === module) {
+  try {
+    if (process.argv.length !== 3) throw Error('Usage: node tests/check-cartoon-gif.cjs <frames.json>');
+    check(JSON.parse(readFileSync(process.argv[2],'utf8')));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode=1;
+  }
 }

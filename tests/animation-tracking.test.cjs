@@ -584,3 +584,72 @@ test('a crop change uses only a current lip outline confirmed by two current pup
     assert.equal(result.frames[2].some(f=>f.inkLips),false);
   }
 });
+
+test('an exiting wearer keeps only the visible eye through border jitter, on either side', async () => {
+  for (const exitsLeft of [true,false]) {
+    const engine=createRenderer(), other=exitsLeft ? bob : alice;
+    const key=exitsLeft ? 'rightEye' : 'leftEye', side=exitsLeft ? 1 : -1;
+    const positions=[34,28,22,17,13,9,5,2,-1,1,-2,-9,-13];
+    const pupil={rx:4/24,ry:3/24};
+    const people=positions.map(edgeX=>{
+      const x=exitsLeft ? edgeX : width-1-edgeX;
+      return {anchors:anchors(x-side*12,31,24),inkEyes:[pupil,pupil]};
+    });
+    function exposure(person, index, background=47) {
+      const image=frame(background,[other]);
+      const eye=person.anchors[key];
+      for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+        const dx=(x-eye.x)*side, dy=y-eye.y;
+        if (dx < -39 || dx > 14 || dy < -16 || dy > 23) continue;
+        // Eye and surrounding brow move together, with face still in shot
+        // after all eye pixels have left it. Mirror the entire patch.
+        const hash=Math.sin(dx*17.21+dy*43.67)*12635.41;
+        let value=135+47*(hash-Math.floor(hash));
+        if ((dx/7)**2+(dy/4)**2<=1) value=233;
+        if ((dx/4)**2+(dy/3)**2<=1) value=17;
+        if (Math.abs(dy+7+Math.round(dx/5))<1.1 && Math.abs(dx)<8) value=59;
+        const k=4*(y*width+x);
+        image.data[k]=image.data[k+1]=image.data[k+2]=value;
+      }
+      image.people=index<=3 ? [other,person] : [other];
+      return image;
+    }
+    const inputs=people.map((p,i)=>exposure(p,i));
+    // A hard cut even with an identical eye at its previous position must
+    // not extend a detection. The neighbor remains measured through the cut.
+    const clipped=people[8];
+    const cutInputs=[...inputs.slice(0,9),exposure(clipped,9,224)];
+    const subjects=[subject(people[0].anchors),subject(other.anchors,{look:'neighbor'})];
+    const source=timeline(inputs), {frames}=await engine.render(source,subjects);
+    for (const i of [6,7,8,9,10]) {
+      const eye=frames[i].find(f=>f.look==='poster look');
+      assert.ok(eye,`missing ${key} at ${positions[i]}px from edge`);
+      assert.deepEqual(eye.eyes,exitsLeft ? [0,1] : [1,0]);
+      assert.equal(eye.mouth,0);
+      assert.equal(eye.nose,0);
+      assert.ok(Math.hypot(eye.points[key].x-people[i].anchors[key].x,eye.points[key].y-31)<1.6,
+        `eye drifted at ${positions[i]}px from edge`);
+    }
+    assert.ok(frames.every(row=>row.some(f=>f.look==='neighbor' && f.mouth===1 && f.points.nose.x===other.anchors.nose.x)));
+    for (const row of frames.slice(11)) assert.deepEqual(row.map(f=>f.look),['neighbor'],'no eye on hair past the boundary');
+    const cut=await engine.render(timeline(cutInputs),subjects);
+    assert.deepEqual(cut.frames.at(-1).map(f=>f.look),['neighbor']);
+    const occluded=[...inputs];
+    occluded[8]=frame(47,[other]);
+    const briefGap=await engine.render(timeline(occluded),subjects);
+    assert.deepEqual(briefGap.frames[8].map(f=>f.look),['neighbor'],'bare frame during occlusion');
+    assert.deepEqual(briefGap.frames[9],frames[9],'reacquire the same eye after a brief occlusion');
+    const unassigned={anchors:anchors(62,33,23),speckled:true,noseOpacity:0,mouthOpacity:0};
+    const zoom=timeline([...inputs.slice(0,9),frame(224,[unassigned])]);
+    const close=(await engine.render(zoom,subjects)).frames.at(-1);
+    assert.equal(close.length,1);
+    assert.equal(close[0].look,'neighbor','zoom retains the look of the remaining wearer');
+    assert.equal(engine.facesAt(zoom,9)[0].subjectIndex,undefined,'color continuity does not assign an identity');
+    const pin={frameIndex:2,slot:0,subjectIndex:0,guideAnchors:people[2].anchors,anchors:people[2].anchors};
+    const hidden=await engine.render(source,subjects,{momentEdits:[{...pin,hiddenFeatures:{[key]:true}}]});
+    for (const i of [6,7,8,9,10]) assert.ok(hidden.frames[i].find(f=>f.look==='poster look').hidden.includes(key));
+    const removed=await engine.render(source,subjects,{momentEdits:[{...pin,removed:true}]},true);
+    assert.ok(removed.frames.every(row=>row.length===1 && row[0].look==='neighbor'));
+    assert.deepEqual((await engine.render(source,subjects)).frames,frames,'undo restores the same track');
+  }
+});

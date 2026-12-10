@@ -282,5 +282,5 @@
     return faces;
   }
 
-  window.ClownDrawing={fit};
+  window.ClownDrawing={fit,findPupil};
 })();

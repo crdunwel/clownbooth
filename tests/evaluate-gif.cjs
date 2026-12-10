@@ -4,6 +4,7 @@ const {createHash} = require('node:crypto');
 const {mkdir, readFile, writeFile} = require('node:fs/promises');
 const {basename, join, resolve} = require('node:path');
 const {pathToFileURL} = require('node:url');
+const cartoon = require('./check-cartoon-gif.cjs');
 
 function installTrace() {
   // The GIF renderer is lazy-loaded after the file input changes.
@@ -94,6 +95,7 @@ async function prepareSheets() {
       ctx.fillText('Source',x,y+34); ctx.fillText('Painted',x+w+4,y+34);
       const [{image:left},{image:right}] = await Promise.all([source, output].map(decoder=>decoder.decode({frameIndex:index})));
       try {
+        window.inspectReviewFrame?.(frame,right,report);
         ctx.drawImage(left,x,y+42,w,h);
         const rect = report.photoRect, sx = right.displayWidth/report.printWidth, sy = right.displayHeight/report.printHeight;
         ctx.drawImage(right, Math.round(rect.x*sx),Math.round(rect.y*sy),
@@ -118,6 +120,8 @@ async function main() {
   const painted = join(directory,'painted.gif');
   if (input === painted) throw Error('Choose an output directory separate from the input GIF.');
   const inputBytes = await readFile(input);
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const inputSha256 = sha(inputBytes);
   if (!/^GIF8[79]a$/.test(inputBytes.toString('ascii',0,6))) throw Error('Choose an animated GIF.');
   await mkdir(directory,{recursive:true});
   const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -126,6 +130,7 @@ async function main() {
     const page = await browser.newPage({offline:true, acceptDownloads:true});
     const offline = resolve(__dirname,'../offline/clown-booth.html');
     await page.addInitScript(installTrace);
+    if (inputSha256 === cartoon.inputSha256) await page.addInitScript(cartoon.installPixelCheck);
     await page.goto(pathToFileURL(offline).href);
     const started = Date.now();
     await page.locator('#file').setInputFiles(input);
@@ -134,7 +139,6 @@ async function main() {
     const download = page.waitForEvent('download');
     await page.locator('#save').click();
     await (await download).saveAs(painted);
-    const report = await page.evaluate(()=>window.gifReview);
     await page.evaluate(()=>{
       const picker=document.createElement('input');
       picker.id='review-files'; picker.type='file'; picker.multiple=true; picker.hidden=true;
@@ -143,8 +147,8 @@ async function main() {
     await page.locator('#review-files').setInputFiles([input, painted]);
     await page.exposeFunction('saveReviewSheet', (name,base64)=>writeFile(join(directory,name),Buffer.from(base64,'base64')));
     const sheets = await page.evaluate(prepareSheets);
-    const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-    const results = {input:basename(input), inputSha256:sha(inputBytes), buildSha256:sha(await readFile(offline)),
+    const report = await page.evaluate(()=>window.gifReview);
+    const results = {input:basename(input), inputSha256, buildSha256:sha(await readFile(offline)),
       outputSha256:sha(await readFile(painted)), browser:browser.version(), processingMs, ...sheets, ...report};
     await writeFile(join(directory,'frames.json'), JSON.stringify(results,null,2)+'\n');
     const counts = {};

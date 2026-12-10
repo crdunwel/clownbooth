@@ -23,3 +23,20 @@ test('hiding the last visible feature leaves the source untouched, and restoring
   window.ClownPaint.draw({},anchors,'pierrot',1,{hiddenFeatures});
   assert.equal(layers,2);
 });
+
+test('a cropped eye stamp uses its lid width on either edge and still honors manual size', () => {
+  const scales = [];
+  const layer = {globalAlpha:1, save(){}, restore(){}, translate(){}, transform(){}, fill(){},
+    scale(x,y){scales.push([x,y]);}};
+  const window = {ClownMaterial:{apply(ctx,area,draw){draw(layer);}}};
+  runInNewContext(paint,{window,Path2D:class {}});
+  const profile = {profile:true,profileSpan:28,noseOpacity:0,mouthOpacity:0,croppedEyeReach:.30};
+  for (const [i,key] of ['leftEye','rightEye'].entries()) {
+    window.ClownPaint.draw({},anchors,'classic',1,{[key]:.75},
+      {...profile,leftEyeOpacity:1-i,rightEyeOpacity:i});
+    const [x,y] = scales.pop();
+    assert.ok(Math.abs(x-(i ? 1 : -1)*.75*.60/.435)<1e-6);
+    assert.equal(y,.75);
+    assert.equal(scales.length,0);
+  }
+});

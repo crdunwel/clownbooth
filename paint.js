@@ -249,11 +249,17 @@
     }
   }
 
-  function paintEye(ctx, pos, side, style, turn, size, eye) {
+  function fittedEyeWidth(lidSpan) {
+    return bounded(lidSpan / 0.435, 0.44, 1.46);
+  }
+
+  function paintEye(ctx, pos, side, style, turn, size, eye, croppedReach) {
     ctx.save();
     ctx.translate(pos.x, pos.y);
     if (eye) ctx.rotate(eye.angle);
-    ctx.scale(side * (eye ? eye.width : sideWidth(side, turn)) * size, size);
+    // Keep the stamp fitted to the same eyelid while its center crosses the crop.
+    const width = eye?.width ?? (croppedReach > 0 ? fittedEyeWidth(2*croppedReach) : sideWidth(side, turn));
+    ctx.scale(side * width * size, size);
     if (eye) ctx.translate(0, eye.lidOffset);
     if (motifs[style]) {
       motifs[style].eye(ctx);
@@ -416,7 +422,7 @@
       if (eyeVisibility[index]) trace(skin, ring(upper, lower));
       const a = upper[0], b = upper[upper.length - 1];
       const dx = b.x - a.x, dy = b.y - a.y;
-      const width = bounded(Math.hypot(dx, dy) / 0.435, 0.44, 1.46);
+      const width = fittedEyeWidth(Math.hypot(dx, dy));
       const angle = Math.atan2(dx < 0 ? -dy : dy, Math.abs(dx));
       const eyeY = toFace(index ? anchors.rightEye : anchors.leftEye).y;
       const lidOffset = bounded(upper[4].y-eyeY + 0.09, -0.11, 0.09);
@@ -683,7 +689,7 @@
           stencil.ellipse(p.x, p.y, pupil.rx, pupil.ry, -Math.atan2(sin,cos), 0, Math.PI*2);
           layer.clip(stencil, 'evenodd');
         }
-        paintEye(layer, p, side, style, turn, size, eye);
+        paintEye(layer, p, side, style, turn, size, eye, sizes?.croppedEyeReach ?? face?.croppedEyeReach);
         if (eye) paintLash(layer, eye, style, size);
         layer.restore();
       }

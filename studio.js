@@ -415,7 +415,7 @@
   }
 
   function featureVisibility(face) {
-    return {inkEyes:face.inkEyes, inkLips:face.inkLips, profile:face.profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek,
+    return {inkEyes:face.inkEyes, inkLips:face.inkLips, profile:face.profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek, croppedEyeReach:face.croppedEyeReach,
       leftEyeOpacity:face.leftEyeOpacity, rightEyeOpacity:face.rightEyeOpacity,
       noseOpacity:face.noseOpacity, mouthOpacity:face.mouthOpacity};
   }
