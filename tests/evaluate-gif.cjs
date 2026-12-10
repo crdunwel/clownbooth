@@ -5,6 +5,7 @@ const {mkdir, readFile, writeFile} = require('node:fs/promises');
 const {basename, join, resolve} = require('node:path');
 const {pathToFileURL} = require('node:url');
 const cartoon = require('./check-cartoon-gif.cjs');
+const profile = require('./check-profile-gif.cjs');
 
 function installTrace() {
   // The GIF renderer is lazy-loaded after the file input changes.
@@ -99,7 +100,7 @@ async function prepareSheets() {
       const [{image:left},{image:right}] = await Promise.all([source, output].map(decoder=>decoder.decode({frameIndex:index})));
       try {
         if (left.duration !== right.duration) throw Error('Export changed the delay on frame '+(index+1));
-        window.inspectReviewFrame?.(frame,right,report);
+        window.inspectReviewFrame?.(frame,right,report,left);
         ctx.drawImage(left,x,y+42,w,h);
         const rect = report.photoRect, sx = right.displayWidth/report.printWidth, sy = right.displayHeight/report.printHeight;
         ctx.drawImage(right, Math.round(rect.x*sx),Math.round(rect.y*sy),
@@ -119,7 +120,10 @@ async function prepareSheets() {
 }
 
 async function main() {
-  if (process.argv.length !== 4) throw Error('Usage: node tests/evaluate-gif.cjs <animated.gif> <output-directory>');
+  const mode = process.argv[4] ?? 'auto';
+  if (process.argv.length < 4 || process.argv.length > 5 || !['auto','single','group'].includes(mode)) {
+    throw Error('Usage: node tests/evaluate-gif.cjs <animated.gif> <output-directory> [auto|single|group]');
+  }
   const input = resolve(process.argv[2]), directory = resolve(process.argv[3]);
   const painted = join(directory,'painted.gif');
   if (input === painted) throw Error('Choose an output directory separate from the input GIF.');
@@ -135,10 +139,21 @@ async function main() {
     const offline = resolve(__dirname,'../offline/clown-booth.html');
     await page.addInitScript(installTrace);
     if (inputSha256 === cartoon.inputSha256) await page.addInitScript(cartoon.installPixelCheck);
+    if (inputSha256 === profile.inputSha256) await page.addInitScript(profile.installPixelCheck, profile.nearPupils);
     await page.goto(pathToFileURL(offline).href);
     const started = Date.now();
     await page.locator('#file').setInputFiles(input);
-    await page.waitForFunction(()=>window.gifReview && !document.getElementById('save').disabled, null, {timeout:300_000});
+    const ready = () => page.waitForFunction(()=>window.gifReview && !document.getElementById('save').disabled, null, {timeout:300_000});
+    await ready();
+    if (mode !== 'auto') {
+      const toggle=page.locator('#photo-mode');
+      const clicks=(await toggle.getAttribute('aria-checked') === String(mode==='group')) ? 2 : 1;
+      for (let i=0;i<clicks;i++) {
+        await page.evaluate(()=>{ window.gifReview=null; });
+        await toggle.click();
+        await ready();
+      }
+    }
     const processingMs = Date.now() - started;
     const download = page.waitForEvent('download');
     await page.locator('#save').click();
@@ -152,7 +167,7 @@ async function main() {
     await page.exposeFunction('saveReviewSheet', (name,base64)=>writeFile(join(directory,name),Buffer.from(base64,'base64')));
     const sheets = await page.evaluate(prepareSheets);
     const report = await page.evaluate(()=>window.gifReview);
-    const results = {input:basename(input), inputSha256, buildSha256:sha(await readFile(offline)),
+    const results = {input:basename(input), mode, inputSha256, buildSha256:sha(await readFile(offline)),
       outputSha256:sha(await readFile(painted)), browser:browser.version(), processingMs, ...sheets, ...report};
     await writeFile(join(directory,'frames.json'), JSON.stringify(results,null,2)+'\n');
     const counts = {};

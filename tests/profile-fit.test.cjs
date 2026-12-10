@@ -74,3 +74,37 @@ test('reflecting a dense profile restores contour indices, eye visibility, depth
   const restored=unreflectFace(reflected,200,150,400,300);
   for (let i=0;i<478;i++) for (const axis of ['x','y','z']) assert.equal(restored.mesh[i][axis],face.mesh[i][axis]);
 });
+
+
+test('overlapping eyelids with strong measured depth still identify the near eye',()=>{
+  const face=sideFace();
+  // Both projected apertures have the same width at this angle.
+  face.mesh[263]=point(91,60,42); face.mesh[362]=point(103,60,42);
+  face.anchors.rightEye=point(97,60);
+  face.mesh[33]=point(82,60,-20); face.mesh[133]=point(94,60,-20);
+  const fit=profileFromMesh(face,200,150);
+  assert.deepEqual([fit.leftEyeOpacity,fit.rightEyeOpacity],[1,0]);
+});
+
+test('an extra sparse face in a photo needs two distinct eyelids',async()=>{
+  const width=180,height=120;
+  const anchors={leftEye:point(116,55),rightEye:point(146,55),nose:point(132,70),mouth:point(130,83)};
+  const known={anchors:{leftEye:point(22,55),rightEye:point(52,55),nose:point(37,69),mouth:point(37,81)}};
+  const proposal={inferred:true,anchors}, picture={width,height};
+  async function run(closedBands, measured=true) {
+    const data=new Uint8ClampedArray(width*height*4).fill(220);
+    for (const eye of [anchors.leftEye,anchors.rightEye]) {
+      for (let x=eye.x-11;x<=eye.x+11;x++) for (let y=eye.y-2;y<=eye.y+(closedBands?2:13);y++) {
+        data.fill(30,4*(y*width+x),4*(y*width+x)+3);
+      }
+    }
+    const document={createElement(){return {getContext(){return {drawImage(){},getImageData(){return {width,height,data}}};}};}};
+    const window={ClownMesh:{animationDetect:async()=>measured?[known]:[],sameFace:()=>false},
+      ClownLandmarks:{detectMany:async()=>[]},ClownDrawing:{fit:(_frame,faces)=>[...faces,proposal]}};
+    runInNewContext(readFileSync(join(__dirname,'..','photo.js'),'utf8'),{window,document});
+    return window.ClownPhoto.animationFaces(picture);
+  }
+  assert.equal((await run(false)).length,1,'a pair of open-ended shadows is insufficient to add a person');
+  assert.equal((await run(true)).length,2,'independently supported neighboring eyes survive');
+  assert.equal((await run(false,false)).length,1,'an isolated sparse drawing keeps its usual fallback');
+});

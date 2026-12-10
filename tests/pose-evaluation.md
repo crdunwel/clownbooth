@@ -88,3 +88,14 @@ The checker verifies the source hash and the decoded export length. It expects o
 On frames 31–38, the first character’s last eye stays partly visible at the left edge. We aligned the unpainted eye crops to frame 30 to estimate its center, including on frames where the center falls outside the picture. The camera briefly moves back toward her on 33 and 38. The checker requires the remaining eye within eight source pixels of its estimated center on each of the eight frames, with her other three features hidden. The runner also counts teal Classic paint pixels in the decoded eye crop. They must appear on every frame from 31 through 38 and disappear on 39. Frames 39–42 must contain only the second character.
 
 The cartoon check also covers the opening face, the nose entering on frames 27 and 29, the second character’s zoom, and the eye close-up. We measured displacement from high-contrast patches in adjacent unpainted frames at the original resolution. A painted feature must move within four pixels of the measured displacement on each labeled pair. Frames 144–146 sample the same upper-lip interior in the decoded export to catch a shift from plum to brown during GIF quantization. The browser runner compares every displayed frame’s duration and the animation’s loop count with the original GIF.
+
+### Photographic head turn
+
+The 31-frame, 220×257 head-turn fixture has one person throughout. Use the original, unpainted GIF. The checker verifies the source hash. Run these commands for the default upload, then repeat with `single` or `group` as the review runner’s final argument and a fresh output directory.
+
+```sh
+node tests/evaluate-gif.cjs /path/to/original-profile.gif /tmp/clownbooth-profile-review
+node tests/check-profile-gif.cjs /tmp/clownbooth-profile-review/frames.json
+```
+
+The near pupil was marked in each source frame. The checker requires one wearer and visible Classic eye paint near that pupil in the decoded download. On frames 14–21 it also checks that the far eye is hidden. Later frames with ambiguous far-eye visibility are scored on the near eye only.

@@ -388,6 +388,47 @@
     return entrances;
   }
 
+  // A profile can stay in view after both full-face detectors lose its far
+  // eye. Follow three independently textured regions of a previously measured
+  // mesh. Match against the last real measurement so drift cannot accumulate.
+  function followProfileMesh(ref, predicted, gray, w, h, sx, sy) {
+    if (!ref?.shape?.data || !ref.profile || !ref.mouthOpacity || !ref.noseOpacity || ref.inkEyes || ref.inkLips) return;
+    const eye=ref.leftEyeOpacity ? 'leftEye' : 'rightEye', other=eye==='leftEye'?'rightEye':'leftEye';
+    if (ref[other+'Opacity']) return;
+    const a=ref.anchors, size=ref.profileSpan;
+    if (!(size*sx>=15)) return;
+    const lid=a[eye], mouth=a.mouth, dx=mouth.x-lid.x, dy=mouth.y-lid.y;
+    const distance=Math.hypot(dx,dy);
+    if (distance<.35*size) return;
+    const ux=dy/distance, uy=-dx/distance;
+    const points={};
+    for (const key of [eye,'nose','mouth']) {
+      const p=a[key], next=predicted[key], votes=[];
+      const search=Math.max(4,Math.min(16,Math.ceil(size*sx*.36)));
+      for (const [u,v] of [[0,0],[-.15,-.10],[.15,-.10],[-.13,.14],[.13,.14],[0,-.23],[0,.25]]) {
+        const ox=size*(u*ux-v*uy), oy=size*(u*uy+v*ux);
+        const source={x:(p.x+ox)*sx,y:(p.y+oy)*sy}, target={x:(next.x+ox)*sx,y:(next.y+oy)*sy};
+        const hit=patchMotion(ref.gray,gray,w,h,source,search,target);
+        if (hit && hit.error<Math.min(17,3+.15*hit.contrast)) votes.push({...hit,u,v});
+      }
+      const group=votes.map(v=>votes.filter(q=>Math.hypot(q.x-v.x,q.y-v.y)<2.5)).sort((a,b)=>b.length-a.length)[0];
+      if (!group || group.length<3 || !group.some(v=>Math.hypot(v.u,v.v)<.19) ||
+          !group.some(v=>group.some(q=>Math.hypot(v.u-q.u,v.v-q.v)*size*sx>=4))) continue;
+      const avg=k=>group.reduce((t,v)=>t+v[k],0)/group.length;
+      points[key]={x:p.x+avg('x')/sx,y:p.y+avg('y')/sy};
+    }
+    if (!points[eye] || !(points.nose || points.mouth)) return;
+    const shift=p=>({x:p.x+points[eye].x-lid.x,y:p.y+points[eye].y-lid.y});
+    for (const name of ['nose','mouth']) if (points[name]) {
+      const q=shift(a[name]);
+      if (Math.hypot(points[name].x-q.x,points[name].y-q.y)>.34*size) delete points[name];
+    }
+    if (!points.nose && !points.mouth) return;
+    return {...featureVisibility(ref),anchors:Object.fromEntries(features.map(k=>[k,points[k] || shift(a[k])])),
+      noseOpacity:Number(Boolean(points.nose)),mouthOpacity:Number(Boolean(points.mouth)),visible:true,partial:true,
+      shape:ref.shape,matchedFrame:ref.index};
+  }
+
   // Eye matches can carry the head past the edge, but cannot establish that
   // the lips are still exposed. Check separate patches along the last measured
   // mouth against the current pixels before painting its extrapolated shape.
@@ -771,7 +812,9 @@
         let candidates = [];
         try {
           candidates = redrawn || (window.ClownPhoto?.animationFaces
-            ? await window.ClownPhoto.animationFaces(canvas,signal,{search,rotation:cut ? 0 : rotation})
+            ? await window.ClownPhoto.animationFaces(canvas,signal,{search,rotation:cut ? 0 : rotation,
+                photographic:cut ? [] : references.filter((ref,i)=>previous[i]?.visible && ref?.shape?.data &&
+                  index-ref.index<=6 && !ref.inkEyes && !ref.inkLips)})
             : await window.ClownMesh.detect(canvas,'FRAME'));
         } catch { signal.throwIfAborted(); }
         signal.throwIfAborted();
@@ -781,7 +824,11 @@
         predictions.forEach(({anchors},i) => {
           if (i >= bases.length && (!previous[i]?.visible && gaps[i] > 2 || cut || atFit)) return;
           candidates.forEach((candidate,j) => {
-            const eyeSpan = Math.max(1,span(anchors)), newSpan = Math.max(1,span(candidate.anchors));
+            // A profile's projected eye gap collapses as the head turns.
+            // Use the measured 3D eye span when comparing two physical meshes.
+            const prior=previous[i], measuredPair=candidate.mesh && (prior?.data || prior?.shape?.data);
+            const eyeSpan = Math.max(1,(measuredPair && prior.profileSpan) || span(anchors));
+            const newSpan = Math.max(1,(measuredPair && candidate.profileSpan) || span(candidate.anchors));
             const separation = Math.hypot(candidate.anchors.nose.x-anchors.nose.x, candidate.anchors.nose.y-anchors.nose.y);
             const local = separation/Math.max(8,eyeSpan,newSpan) + Math.abs(Math.log(newSpan/eyeSpan));
             const error = Math.min(appearanceError(priorAppearance[i],looks[j]), appearanceError(identities[i],looks[j]));
@@ -841,6 +888,10 @@
           }
           const ref = references[i];
           let candidate = candidates[j];
+          if (!cut && ref && old?.visible && !candidate?.mesh && index-ref.index<=8) {
+            const followed=followProfileMesh(ref,anchors,gray,w,h,sx,sy);
+            if (followed && !candidates.some(face=>face!==candidate && face.mesh && overlapsFace(followed,face))) return followed;
+          }
           if (!cut && ref?.profile && (ref.leftEyeOpacity || ref.rightEyeOpacity) && old?.visible && candidate && !candidate.mesh && index-ref.index <= 2) {
             const key = ref.leftEyeOpacity > ref.rightEyeOpacity ? 'leftEye' : 'rightEye';
             const eyeFit = followPartial(ref, old.anchors, gray, w, h, sx, sy);
@@ -1030,6 +1081,7 @@
       sizes[name] = (face.baseSizes?.[name] ?? 1)*(face.adjustments?.[name] ?? 1)*(face.adjustments?.all ?? 1);
     }
     if (face.hiddenFeatures) sizes.hiddenFeatures = face.hiddenFeatures;
+    if (face.featureTransforms) sizes.featureTransforms = face.featureTransforms;
     return sizes;
   }
 
@@ -1358,6 +1410,20 @@
       for (const k of new Set([...Object.keys(a),...Object.keys(b)])) result[k]=blend(a[k]??1,b[k]??1,t);
       return result;
     }
+    function blendedFeatureTransforms(a, b, t) {
+      if (!t || (!a && !b)) return a;
+      const result = {};
+      for (const key of features) {
+        const first = a?.[key], last = b?.[key];
+        if (!first && !last) continue;
+        const start = first?.rotation ?? 0;
+        const turn = (((last?.rotation ?? 0) - start + 540) % 360) - 180;
+        const angle = start + t * turn;
+        result[key] = {rotation:angle > 180 ? angle-360 : angle < -180 ? angle+360 : angle,
+          skew:blend(first?.skew ?? 0, last?.skew ?? 0, t)};
+      }
+      return result;
+    }
     const frames=picks.map((items,index)=>items.map(({removal,exact,before,after,slot,anatomy})=>{
       if (removal) {
         const onPin=removal.edit.frameIndex===index;
@@ -1378,6 +1444,7 @@
         edit={...nearest.edit,editId:undefined,guideAnchors:anatomy,anchors,
           hiddenFeatures:hiddenInView(nearest,moments[index].people[slot],anatomy,source.width,source.height),
           adjustments:settings(edit.adjustments,other.adjustments,t),baseSizes:settings(edit.baseSizes,other.baseSizes,t),
+          featureTransforms:blendedFeatureTransforms(edit.featureTransforms,other.featureTransforms,t),
           rotation:rotation+t*turn};
       }
       // Keep the original editor coordinate system on the saved frame, even
@@ -1444,6 +1511,25 @@
         sliceStart=Date.now();
       }
       if (i===(source.fitFrameIndex ?? 0) || !target?.visible || ambiguous(original[i],slot,target)) continue;
+      // If a turned mouth changed expression too quickly for the preceding
+      // mesh, its next measured profile can independently confirm the lip.
+      if (target.partial && target.profile && target.shape?.data && target.noseOpacity &&
+          !target.mouthOpacity && !target.inkLips && !target.inkEyes) {
+        for (let j=i+1;j<Math.min(i+7,original.length);j++) {
+          const next=original[j][slot];
+          if (cuts[j] || !next?.visible || !next.profile || ambiguous(original[j],slot,next) ||
+              next.leftEyeOpacity!==target.leftEyeOpacity) break;
+          if (!next.data || !next.mouthOpacity) continue;
+          const ref={...next,shape:next,index:j,gray:images[j]};
+          const fit=followProfileMesh(ref,target.anchors,images[i],w,h,sx,sy);
+          const eye=target.leftEyeOpacity ? 'leftEye' : 'rightEye';
+          if (fit?.mouthOpacity && [eye,'nose'].every(k=>Math.hypot(fit.anchors[k].x-target.anchors[k].x,
+              fit.anchors[k].y-target.anchors[k].y)<.25*ref.profileSpan)) {
+            frames[i][slot]={...target,anchors:{...target.anchors,mouth:fit.anchors.mouth},mouthOpacity:1};
+            break;
+          }
+        }
+      }
       // A one-frame change from a real mesh to a generic fit can change the
       // lip stencil as well as the anchor locations. Use the earlier mesh
       // only when both neighboring measurements independently align every

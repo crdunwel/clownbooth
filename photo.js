@@ -423,6 +423,17 @@
     return Math.min(...evidence)>9 && evidence[0]+evidence[1]>48;
   }
 
+  function hasTwoEyelids({leftEye,rightEye}, scale, mean) {
+    const dx=(rightEye.x-leftEye.x)*scale, dy=(rightEye.y-leftEye.y)*scale, d=Math.hypot(dx,dy);
+    return [leftEye,rightEye].every(eye=>[-.12,0,.12].some(along=>{
+      const x=eye.x*scale+along*dx, y=eye.y*scale+along*dy;
+      const mid=mean(x,y,.085*d,.06*d);
+      const top=mean(x+.23*dy,y-.23*dx,.10*d,.08*d);
+      const bottom=mean(x-.25*dy,y+.25*dx,.10*d,.08*d);
+      return Math.min(top,bottom)-mid>5;
+    }));
+  }
+
   // Sparse detectors can also mistake a lens, cheek or painted mark on a
   // confirmed face for a second, smaller face. Use the actual mesh outline;
   // neighboring people may still have overlapping detection rectangles.
@@ -432,7 +443,13 @@
     const {leftEye,rightEye,nose}=face.anchors;
     const midpoint={x:(leftEye.x+rightEye.x)/2,y:(leftEye.y+rightEye.y)/2};
     return dense.some(parent=>{
-      const relativeSize=span(face)/span(parent);
+      if (face.profile && parent.profile && parent.mesh && !face.mesh) {
+        // A profile-only sparse proposal may read the mouth crease as an
+        // eyelid. The measured lip and the proposed eye cannot both occupy it.
+        const eye=face.leftEyeOpacity ? leftEye : rightEye, lip=parent.anchors.mouth;
+        if (Math.hypot(eye.x-lip.x,eye.y-lip.y)<.36*parent.profileSpan) return true;
+      }
+      const relativeSize=span(face)/(parent.profileSpan || span(parent));
       if (relativeSize>1.15 || !parent.mesh) return false;
       const contour=headContour.map(index=>parent.mesh[index]);
       function inside(point) {
@@ -459,7 +476,9 @@
     const [near,far] = eyes.sort((a,b)=>a.z-b.z);
     const separation = Math.hypot(near.x-far.x,near.y-far.y);
     const depth = far.z-near.z, span = Math.hypot(separation,depth);
-    if (depth < span*.73 || far.width > near.width*.61 || !(span > 3)) return face;
+    // At a nearly edge-on pose both projected eyelids may be equally narrow.
+    // The z separation and overlapping eye centers establish the hidden side.
+    if (!(span > 3) || depth < span*.73 || (far.width > near.width*.61 && depth < span*.92)) return face;
     const {leftEye,rightEye,nose,mouth} = face.anchors;
     const abs = (p,q) => Math.hypot(p.x-q.x,p.y-q.y);
     const left = abs(near,leftEye) < abs(near,rightEye);
@@ -803,7 +822,7 @@
     return window.ClownDrawing.fit(animationPixels(canvas, maxDimension), sparseHints);
   }
 
-  async function animationFaces(canvas, signal, {search=false,rotation=0}={}) {
+  async function animationFaces(canvas, signal, {search=false,rotation=0,photographic=false}={}) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width,canvas.height)<24) return [];
     let dense=[],denseReady=false;
@@ -836,6 +855,18 @@
       } catch { signal?.throwIfAborted(); }
     }
     let drawn=window.ClownDrawing.fit(frame,faces);
+    // In a photographic shot the edge of a chair or an ear can pass the
+    // sparse model's eye test. A real eye has a dark band with lighter skin
+    // on both sides. Keep meshes and traced illustration features intact.
+    const previous=Array.isArray(photographic) ? photographic : [];
+    if (dense.length || previous.length || photographic===true && drawn.length>1) {
+      const mean=brightnessReader(frame.image);
+      drawn=drawn.filter(face=>face.mesh || face.profile || face.inkLips || face.inkEyes ||
+        !face.inferred || previous.some(known=>Math.hypot(known.anchors.nose.x-face.anchors.nose.x,
+          known.anchors.nose.y-face.anchors.nose.y)<(known.profileSpan || Math.hypot(
+          known.anchors.rightEye.x-known.anchors.leftEye.x,known.anchors.rightEye.y-known.anchors.leftEye.y))) ||
+        hasTwoEyelids(face.anchors,frame.scale,mean));
+    }
     if (!drawn.length && denseReady && search) drawn=await reflectedProfiles(canvas,signal);
     return yuNetTrial && (search || drawn.length) ? yuNetFaces(canvas,frame,denseReady,signal,drawn) : drawn;
   }
@@ -901,10 +932,19 @@
     const probes = new AbortController();
     const stop = () => probes.abort();
     let best;
+    let confirmedCount = 0;
     async function inspect(canvas, index) {
-      const faces = await animationFaces(canvas, probes.signal, {search:true});
+      const photographic = best?.faces.some(face => face.mesh && !face.inferred && !face.inkLips && !face.inkEyes);
+      const faces = await animationFaces(canvas, probes.signal, {search:true,photographic});
       probes.signal.throwIfAborted();
-      if (!faces.length || faces.length <= (best?.faces.length || 0)) return;
+      // A pair of weak proposals on a turning head can be its eye and ear.
+      // Prefer a frame with independently measured features for user edits.
+      // When every proposal is sparse, keep the most complete group we saw.
+      const confirmed = faces.filter(face => (face.mesh && !face.inferred) ||
+        face.inkLips?.length || face.inkEyes?.some(Boolean)).length;
+      if (!faces.length || confirmed < confirmedCount ||
+          (confirmed === confirmedCount && faces.length <= (best?.faces.length || 0))) return;
+      confirmedCount = confirmed;
       // GIF and video decoders reuse their canvas on the next frame.
       let poster = canvas;
       if (index) {
@@ -921,11 +961,11 @@
       await inspect(source.poster, 0);
       // Prefer an early editable group shot. Preview and export still start at frame zero.
       const last = source.frameCount - 1;
-      if (best?.faces.length >= 2 || !last) return;
+      if (confirmedCount >= 2 || !last) return;
       const indices = [...new Set([0.14, 0.33, 0.5, 0.67, 0.85, 1].map(f => Math.round(last * f)))].filter(i => i > 0);
       for await (const {canvas, index} of source.frames(probes.signal, indices)) {
         await inspect(canvas, index);
-        if (best?.faces.length >= 2) break;
+        if (confirmedCount >= 2) break;
       }
     }
 

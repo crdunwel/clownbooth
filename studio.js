@@ -63,6 +63,7 @@
   let replaceProfile = false;
   let draftAdjustments = {};
   let draftHiddenFeatures = {};
+  let draftFeatureTransforms = {};
   let fitFrame = 0;
   let placementTrigger = null;
   let tapSearch = null;
@@ -74,6 +75,12 @@
   ]));
   const sizeFeature = el('fit-size-feature');
   const sizeSlider = el('fit-size');
+  const featureProperty = el('fit-property');
+  const sliderRanges = {
+    size: {min:50, max:175, step:5, unit:'%'},
+    rotation: {min:-180, max:180, step:1, unit:'°'},
+    skew: {min:-45, max:45, step:1, unit:'°'}
+  };
   const viewTools = fitDialog.querySelector('.fit-view-tools');
 
   // Store landmarks at zero rotation. Turning the makeup always starts from
@@ -145,6 +152,7 @@
         const newPlacement = canvas === fitPhoto && selected && replaceProfile;
         const sizes = newPlacement ? {} : featureVisibility(face);
         sizes.hiddenFeatures = canvas === fitPhoto && selected ? draftHiddenFeatures : face.hiddenFeatures;
+        sizes.featureTransforms = canvas === fitPhoto && selected ? draftFeatureTransforms : face.featureTransforms;
         for (const feature of [...featureNames, 'cheeks']) {
           sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
         }
@@ -1059,11 +1067,16 @@
     visibility.textContent = hidden ? 'Show' : 'Hide';
     visibility.setAttribute('aria-label', visibility.textContent + ' ' + label.toLowerCase());
     sizeSlider.disabled = hidden;
-    const percent = Math.round((draftAdjustments[feature] ?? 1) * 100);
-    sizeSlider.value = percent;
-    sizeSlider.setAttribute('aria-label', label + ' size');
-    sizeSlider.setAttribute('aria-valuetext', percent + '%');
-    el('fit-size-value').value = percent + '%';
+    featureProperty.hidden = !featureNames.includes(feature);
+    el('fit-size-label').hidden = !featureProperty.hidden;
+    const property = featureProperty.hidden ? 'size' : featureProperty.value;
+    const range = sliderRanges[property];
+    const value = property === 'size' ? Math.round((draftAdjustments[feature] ?? 1) * 100) :
+      Math.round(draftFeatureTransforms[feature]?.[property] ?? 0);
+    Object.assign(sizeSlider, {min:range.min, max:range.max, step:range.step, value});
+    sizeSlider.setAttribute('aria-label', label + ' ' + property);
+    sizeSlider.setAttribute('aria-valuetext', value + range.unit);
+    el('fit-size-value').value = value + range.unit;
     for (const dot of el('fit-handles').children) {
       dot.hidden = Boolean(draftHiddenFeatures[dot.dataset.feature]);
       dot.classList.toggle('selected', dot.dataset.feature === feature);
@@ -1091,11 +1104,19 @@
     el('fit-visibility').focus({preventScroll:true});
   });
   sizeFeature.addEventListener('change', () => chooseSizeFeature(sizeFeature.value));
+  featureProperty.addEventListener('change', () => chooseSizeFeature(sizeFeature.value));
   sizeSlider.addEventListener('input', () => {
-    if (moment?.loading) return;
+    if (moment?.loading || sizeSlider.disabled) return;
     markMomentDirty();
-    draftAdjustments[sizeFeature.value] = sizeSlider.valueAsNumber / 100;
-    chooseSizeFeature(sizeFeature.value);
+    const feature = sizeFeature.value;
+    const property = featureProperty.hidden ? 'size' : featureProperty.value;
+    if (property === 'size') draftAdjustments[feature] = sizeSlider.valueAsNumber / 100;
+    else {
+      const shape = {...draftFeatureTransforms[feature], [property]:sizeSlider.valueAsNumber};
+      if (shape.rotation || shape.skew) draftFeatureTransforms[feature] = shape;
+      else delete draftFeatureTransforms[feature];
+    }
+    chooseSizeFeature(feature);
     queueFitDraw();
   });
 
@@ -1196,6 +1217,7 @@
     draftAnchors = null;
     draftAdjustments = {};
     draftHiddenFeatures = {};
+    draftFeatureTransforms = {};
     selectedPoints = [];
     cursor = {x:photo.width / 2, y:photo.height / 2};
     showCursor = keyboard;
@@ -1326,7 +1348,8 @@
     const edit = {
       editId:face.editId || ++moment.nextId, frameIndex:moment.index, slot:face.slot, guideAnchors:guide,
       anchors:{...draftAnchors}, rotation:draftRotation, baseSizes:draftBaseSizes,
-      adjustments:{...draftAdjustments}, hiddenFeatures:{...draftHiddenFeatures}, ...(face.customLook ? {look:face.customLook} : {}),
+      adjustments:{...draftAdjustments}, hiddenFeatures:{...draftHiddenFeatures},
+      featureTransforms:{...draftFeatureTransforms}, ...(face.customLook ? {look:face.customLook} : {}),
       subjectIndex:face.subjectIndex ?? (current.modeOverride === false ? moment.initialSubject : undefined),
       added:Boolean(newFace || face.added), geometry:face.geometry, ...featureVisibility(face),
       replaceProfile:replaceProfile || face.replaceProfile
@@ -1400,6 +1423,7 @@
     draftBaseSizes = face.baseSizes;
     draftAdjustments = {...face.adjustments};
     draftHiddenFeatures = {...face.hiddenFeatures};
+    draftFeatureTransforms = {...face.featureTransforms};
     const feature = moment.sizeFeature || 'all';
     startRefining(face.anchors,face.rotation);
     if (!sizeFeature.querySelector('[value="' + feature + '"]').disabled) chooseSizeFeature(feature);
@@ -1420,6 +1444,7 @@
         face.rotation = wearer.rotation;
         face.adjustments = {...wearer.adjustments};
         face.hiddenFeatures = wearer.hiddenFeatures;
+        face.featureTransforms = wearer.featureTransforms;
         face.anchors = window.ClownGifRender.fitPoints(wearer.guideAnchors,wearer.anchors,record.anchors,0);
       }
       face.lookSource = record.lookSource;
@@ -1451,6 +1476,7 @@
         anchors:pin ? pin.anchors : window.ClownGifRender.fitPoints(basis,fit.anchors,anatomy,0),
         adjustments:fit.adjustments, baseSizes:fit.baseSizes, rotation:fit.rotation, added:fit.added,
         hiddenFeatures:fit.hiddenFeatures ?? wearer?.hiddenFeatures,
+        featureTransforms:fit.featureTransforms ?? wearer?.featureTransforms,
         replaceProfile:fit.replaceProfile, manuallyPlaced:true, customLook:fit.look,
         look:wearer?.look || fit.look || raw?.look || current.faces[0].look,
         intensity:wearer?.intensity ?? fit.intensity ?? current.faces[0].intensity};
@@ -1616,6 +1642,8 @@
     draftBaseSizes = subject.baseSizes;
     draftAdjustments = { ...subject.adjustments };
     draftHiddenFeatures = {...subject.hiddenFeatures};
+    draftFeatureTransforms = {...subject.featureTransforms};
+    featureProperty.value = 'size';
     fitDialog.showModal();
     if (current.animation) {
       suspendPreview();
@@ -1813,6 +1841,7 @@
     activeFace.baseSizes = draftBaseSizes;
     activeFace.adjustments = draftAdjustments;
     activeFace.hiddenFeatures = draftHiddenFeatures;
+    activeFace.featureTransforms = draftFeatureTransforms;
     activeFace.manuallyPlaced = true;
     refreshGroupControls();
     if (!current.bodyPose && !current.detected && !current.isSample) offerBodyArt(current);

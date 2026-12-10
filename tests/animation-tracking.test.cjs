@@ -64,6 +64,7 @@ function createRenderer(drawingFaces) {
     ClownPhoto:{drawingFaces,async animationFaces(canvas) { calls++; return canvas.people; }},
     ClownPaint:{lipIndices:[0],draw(ctx, points, look, intensity, sizes, geometry) {
       drawn.push({points,look, ...(sizes.inkLips && {inkLips:sizes.inkLips}), mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
+        ...(sizes.featureTransforms && {transforms:sizes.featureTransforms}),
         hidden:Object.keys(sizes.hiddenFeatures || {}).filter(k=>sizes.hiddenFeatures[k]).sort(),
         eyes:[sizes.leftEyeOpacity,sizes.rightEyeOpacity],profile:sizes.profile,profileSpan:sizes.profileSpan,profileCheek:sizes.profileCheek,geometry});
     }}
@@ -282,6 +283,27 @@ test('pinning two fits preserves their points and sizes and shows the correction
   assert.ok(two.frames[2][0].mouthSize>.7 && two.frames[2][0].mouthSize<1.5);
   assert.equal(two.frames[5].length,0,'no paint on the blank cut');
   assert.equal(JSON.stringify([a,b]),saved,'rendering cannot mutate the stored observations');
+});
+
+test('feature angles keep exact pins and blend across the short turn only on their wearer', async () => {
+  const engine=createRenderer(), shot=frame(30,[alice,bob]);
+  const source=timeline([shot,shot,shot,shot,shot,frame(220)]);
+  const faces=[subject(alice.anchors),subject(bob.anchors,{look:'other'})];
+  const pin={subjectIndex:0,slot:0,guideAnchors:alice.anchors,anchors:alice.anchors};
+  const a={...pin,frameIndex:1,editId:1,featureTransforms:{leftEye:{rotation:170,skew:-30},nose:{skew:16}}};
+  const b={...pin,frameIndex:3,editId:2,featureTransforms:{leftEye:{rotation:-170,skew:30}}};
+  for (const video of [false,true]) {
+    const {frames}=await engine.render(source,faces,{momentEdits:[a,b]},video);
+    const part=i=>frames[i].find(f=>f.look==='poster look').transforms;
+    assert.deepEqual(part(1),a.featureTransforms);
+    assert.deepEqual(part(3),b.featureTransforms);
+    assert.ok(Math.abs(part(2).leftEye.rotation)>170);
+    assert.ok(Math.abs(part(2).leftEye.skew)<30);
+    assert.ok(part(2).nose.skew>0 && part(2).nose.skew<16);
+    assert.ok(!part(2).mouth && !part(2).rightEye);
+    assert.ok(frames.slice(0,5).every(row=>!row.find(f=>f.look==='other').transforms));
+    assert.equal(frames[5].length,0);
+  }
 });
 
 test('a verified return carries the fit across similar poses in the whole returning shot', async () => {
@@ -785,4 +807,47 @@ test('a cropped nose follows its verified texture despite conflicting fits on ei
   const next=(await createRenderer().render(timeline(changed,{fitFrameIndex:4}),faces)).frames[8];
   const distinct=next.find(f=>f.points.nose.x>50);
   assert.ok(distinct && Math.abs(distinct.points.nose.x-(centers[8]-5))<1.5,'a new shot keeps its own nose');
+});
+
+
+test('a measured profile follows separate eye, nose and lip patches through detection gaps',async()=>{
+  const engine=createRenderer(), measured=anchors(44,25,8);
+  measured.nose={x:34,y:37};
+  measured.mouth={x:42,y:49};
+  const mesh=Array.from({length:478},()=>({x:43,y:37,z:0}));
+  const profile={anchors:measured,mesh,profile:true,profileSpan:24,leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:1,mouthOpacity:1};
+  function sample(shift, measuredFace, coverMouth=false) {
+    const moved=Object.fromEntries(Object.entries(measured).map(([key,p])=>[key,{x:p.x+shift,y:p.y}]));
+    const image=frame(42);
+    image.people=measuredFace ? [{...profile,anchors:moved}] : [];
+    for (let y=11;y<=61;y++) for (let x=20+shift;x<=66+shift;x++) {
+      const q=x-shift;
+      if (coverMouth && Math.hypot(q-measured.mouth.x,y-measured.mouth.y)<13) continue;
+      const sample=Math.sin(q*13.7+y*71.9)*15271;
+      image.data.fill(24+205*(sample-Math.floor(sample)),4*(y*width+x),4*(y*width+x)+3);
+    }
+    return image;
+  }
+  const clip=timeline([sample(0,true),sample(3,true),sample(6,false),sample(9,false,true),frame(225)]);
+  const result=await engine.render(clip,[subject(measured)],{discoverFaces:false});
+  const visible=result.frames[2][0];
+  assert.deepEqual(Array.from(visible.eyes),[0,1]);
+  assert.equal(visible.nose,1);
+  assert.equal(visible.mouth,1);
+  for (const key of ['rightEye','nose','mouth']) assert.ok(Math.abs(visible.points[key].x-(measured[key].x+6))<1);
+  assert.equal(result.frames[3][0].mouth,0,'an occluding surface hides the mouth');
+  assert.equal(result.frames[4].length,0,'a cut clears every recovered region');
+});
+
+test('Single follows a measured profile opening back out toward the camera',async()=>{
+  const narrow=anchors(48,29,5), open=anchors(76,31,26);
+  const mesh=a=>Array.from({length:478},()=>({...a.nose,z:0}));
+  const side={anchors:narrow,mesh:mesh(narrow),profile:true,profileSpan:26,
+    leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:1,mouthOpacity:1,speckled:true};
+  const front={anchors:open,mesh:mesh(open),texture:3};
+  const clip=timeline([frame(30,[side]),frame(54,[side]),frame(30,[front])]);
+  const result=await createRenderer().render(clip,[subject(narrow)],{discoverFaces:false});
+  assert.deepEqual(result.frames.map(row=>row.length),[1,1,1]);
+  assert.equal(result.frames[2][0].points.nose.x,open.nose.x);
+  assert.equal(result.frames[2][0].points.nose.y,open.nose.y);
 });

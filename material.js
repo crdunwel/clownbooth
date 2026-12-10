@@ -20,7 +20,7 @@
   }
 
   // Construct a crop in destination pixels, including rotated or mirrored canvases.
-  function crop(ctx, anchors) {
+  function crop(ctx, anchors, extra) {
     const m = ctx.getTransform();
     const eyeX = (anchors.leftEye.x + anchors.rightEye.x) / 2;
     const eyeY = (anchors.leftEye.y + anchors.rightEye.y) / 2;
@@ -37,10 +37,14 @@
       y: ((p.y-eyeY)*dx - (p.x-eyeX)*dy)/square});
     const nose = local(anchors.nose), mouth = local(anchors.mouth);
     const height = Math.max(0.95, mouth.y + 0.5);
-    const left = Math.min(-1.55, nose.x - 0.6, mouth.x - 1.3, nose.x * 0.55 - 1);
-    const right = Math.max(1.55, nose.x + 0.6, mouth.x + 1.3, nose.x * 0.55 + 1);
-    const top = Math.min(-1.45, nose.y - 0.6, mouth.y - 0.7, mouth.y * 0.29 - height);
-    const bottom = Math.max(1.1, nose.y + 0.6, mouth.y + 0.7, mouth.y * 0.29 + height);
+    let left = Math.min(-1.55, nose.x - 0.6, mouth.x - 1.3, nose.x * 0.55 - 1);
+    let right = Math.max(1.55, nose.x + 0.6, mouth.x + 1.3, nose.x * 0.55 + 1);
+    let top = Math.min(-1.45, nose.y - 0.6, mouth.y - 0.7, mouth.y * 0.29 - height);
+    let bottom = Math.max(1.1, nose.y + 0.6, mouth.y + 0.7, mouth.y * 0.29 + height);
+    for (const p of extra) {
+      left=Math.min(left,p.x); right=Math.max(right,p.x);
+      top=Math.min(top,p.y); bottom=Math.max(bottom,p.y);
+    }
     const x = Math.max(0, Math.floor(ox + Math.min(ux*left,ux*right) + Math.min(vx*top,vx*bottom)) - 2);
     const y = Math.max(0, Math.floor(oy + Math.min(uy*left,uy*right) + Math.min(vy*top,vy*bottom)) - 2);
     const w = Math.min(ctx.canvas.width, Math.ceil(ox + Math.max(ux*left,ux*right) + Math.max(vx*top,vx*bottom)) + 2) - x;
@@ -137,8 +141,8 @@
     }
   }
 
-  function apply(ctx, anchors, paint, source = null, overlayOnly = false) {
-    const r = crop(ctx, anchors);
+  function apply(ctx, anchors, paint, source = null, overlayOnly = false, extra = []) {
+    const r = crop(ctx, anchors, extra);
     if (!r) return;
     if (!buffers) buffers = {photo:canvas(), pigment:canvas()};
     const {photo,pigment} = buffers;

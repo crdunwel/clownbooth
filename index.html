@@ -356,7 +356,7 @@
       <div class="moment-actions"><span id="moment-hint" role="status"></span><button type="button" class="text-button" id="moment-add">+ Add face</button></div>
     </section>
     <p id="pick-status" role="status" hidden></p>
-    <p id="drag-instructions" hidden>Drag to move. Tap a dot to resize or hide it.<span class="zoom-sr"> Arrow keys move a focused dot. Delete hides it.</span></p>
+    <p id="drag-instructions" hidden>Drag to move. Tap a dot to shape or hide its paint.<span class="zoom-sr"> Arrow keys move a focused dot. Delete hides it.</span></p>
     <div id="fit-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="fit-layout">
       <aside class="fit-guide" aria-label="Placement guide">
@@ -399,7 +399,7 @@
       <button type="button" class="text-button" id="moment-revert" hidden>Remove pin</button>
       <div id="tools-zoom"></div>
       <div id="fit-rotation" role="group" aria-label="Extra rotation">
-        <span>Rotate</span>
+        <span>Rotate all</span>
         <div class="angle-buttons">
           <button id="rotate-left" type="button" aria-label="Rotate left" title="Rotate left 5°"><svg class="ico" aria-hidden="true"><use href="#turn-left"/></svg></button>
           <output id="rotation-value" aria-label="Extra rotation" aria-live="polite">0°</output>
@@ -421,7 +421,11 @@
         </select>
         <button type="button" class="text-button" id="fit-visibility" hidden>Hide</button>
         <div class="size-control">
-          <div><label for="fit-size">Size</label><output for="fit-size" id="fit-size-value">100%</output></div>
+          <div><label for="fit-size" id="fit-size-label">Size</label>
+            <select id="fit-property" aria-label="Feature adjustment" hidden>
+              <option value="size">Size</option><option value="rotation">Rotate</option><option value="skew">Skew</option>
+            </select>
+            <output for="fit-size" id="fit-size-value">100%</output></div>
           <input id="fit-size" type="range" min="50" max="175" step="5" value="100">
         </div>
       </div>

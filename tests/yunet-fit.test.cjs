@@ -34,7 +34,7 @@ function setup({search='?yunet=1', eyeInk=true, secondEye=false, painted=[], den
   }};
   const window = {
     location:{search}, ClownLandmarks:{detectMany:async()=>[]},
-    ClownDrawing:{fit:(frame,faces) => faces.length ? faces : painted},
+    ClownDrawing:{fit:(frame,faces) => faces.length ? faces : typeof painted==='function' ? painted(frame.source) : painted},
     ClownMesh:{
       animationDetect:async()=>dense, detect:async()=>dense,
       detectInBox:async()=>{calls.crops++;return crop;},
@@ -45,6 +45,22 @@ function setup({search='?yunet=1', eyeInk=true, secondEye=false, painted=[], den
   runInNewContext(source,{window,document,setTimeout:timers,clearTimeout,AbortController,URLSearchParams,performance});
   return {calls,picture,api:window.ClownPhoto};
 }
+
+test('animation reference favors verified faces and can still choose an entirely sparse group',async()=>{
+  const a={leftEye:point(40,35),rightEye:point(55,36),nose:point(48,45),mouth:point(49,54)};
+  const sparse={anchors:a,inferred:true}, measured={anchors:a,mesh:[point(48,45)]};
+  const ink={anchors:a,inferred:true,inkEyes:[{rx:.1,ry:.1},null]};
+  async function reference(rows) {
+    const {picture,api}=setup({search:'',painted:canvas=>rows[canvas.index]});
+    const clip={poster:{...picture,index:0},frameCount:rows.length,async *frames(signal,indices) {
+      for (const index of indices) yield {index,canvas:{...picture,index}};
+    }};
+    return (await api.fitAnimation(clip,new AbortController().signal)).fitFrameIndex;
+  }
+  assert.equal(await reference([[measured],[sparse,sparse],[measured]]),0);
+  assert.equal(await reference([[sparse,sparse],[measured],[measured,ink]]),2);
+  assert.equal(await reference([[sparse],[sparse,sparse],[sparse]]),1);
+});
 
 test('YuNet is opt-in and skips confident fits and blank intermediate frames', async () => {
   for (const search of ['', '?yunet=0']) {

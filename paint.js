@@ -58,6 +58,18 @@
     return Number.isFinite(value) ? Math.max(0.4, Math.min(2, value)) : 1;
   }
 
+  // Compose the user's correction in face axes, before mirroring either eye.
+  // The translation keeps the four editable guides fixed under rotation and shear.
+  function featureMatrix(edit, center) {
+    if (!edit) return null;
+    const radians = Math.PI/180;
+    const rotation = Number.isFinite(edit.rotation) ? bounded(edit.rotation,-180,180)*radians : 0;
+    const shear = Number.isFinite(edit.skew) ? Math.tan(bounded(edit.skew,-45,45)*radians) : 0;
+    if (!rotation && !shear) return null;
+    const a = Math.cos(rotation), b = Math.sin(rotation), c = a*shear-b, d = b*shear+a;
+    return [a,b,c,d,center.x-a*center.x-c*center.y,center.y-b*center.x-d*center.y];
+  }
+
   function projectLipX(x, turn) {
     // A rounded absolute value keeps the derivative smooth through the fixed lip center.
     return x * (1 - 0.09 * Math.abs(turn)) - 0.23 * turn * (Math.hypot(x, 0.065) - 0.065);
@@ -330,12 +342,13 @@
     return stamp;
   }
 
-  function paintNose(ctx, nose, style, size, surface, light) {
+  function paintNose(ctx, nose, style, size, surface, light, transform) {
     const paint = nosePaints[style] || nosePaints.classic;
     const angle = surface?.angle || 0;
     const width = paint.rx * (surface?.width || 1);
     const height = paint.ry * (surface?.height || 1);
     ctx.save();
+    if (transform) ctx.transform(...transform);
     ctx.translate(nose.x, nose.y);
     ctx.rotate(angle);
     ctx.scale(width * size, height * size);
@@ -343,8 +356,11 @@
 
     if (light && light.strength > 0) {
       // Convert the photographed light direction from face axes into brush space.
-      const dx = (light.x * Math.cos(angle) + light.y * Math.sin(angle)) / width;
-      const dy = (light.y * Math.cos(angle) - light.x * Math.sin(angle)) / height;
+      // Invert the manual transform too. Both rotation and shear have unit determinant.
+      const lx = transform ? transform[3]*light.x-transform[2]*light.y : light.x;
+      const ly = transform ? transform[0]*light.y-transform[1]*light.x : light.y;
+      const dx = (lx * Math.cos(angle) + ly * Math.sin(angle)) / width;
+      const dy = (ly * Math.cos(angle) - lx * Math.sin(angle)) / height;
       const span = Math.hypot(dx, dy);
       if (span > 0) {
         const x = 0.32 * dx / span, y = 0.32 * dy / span;
@@ -398,6 +414,11 @@
   ];
   const faceOval = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,
     377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+  // Brow, temple, upper cheek and nasal bridge around each eye in the mesh.
+  const orbitalLandmarks = [
+    [139,34,127,234,93,123,116,117,118,119,120,121,126,245,196,197,6,168,9,8,151,108,69,104,68,71],
+    [368,264,356,454,323,352,345,346,347,348,349,350,355,465,419,197,6,168,9,8,151,337,299,333,298,301]
+  ];
 
   function trace(path, points, close = true) {
     path.moveTo(points[0].x, points[0].y);
@@ -408,6 +429,50 @@
   // Join two corner-to-corner arcs into one ring, omitting the repeated ends.
   function ring(a, b) {
     return a.concat(b.slice(1, -1).reverse());
+  }
+  function clipProfileEye(ctx,mesh,eye) {
+    // In profile the projected jaw oval can fold across the entire near eye.
+    // Delimit that visible surface using its surrounding measurements instead.
+    const points = orbitalLandmarks[mesh.nearMeshSide].map(i=>mesh.points[i]).sort((a,b)=>a.x-b.x || a.y-b.y);
+    function halfHull(sequence) {
+      const hull=[];
+      for (const p of sequence) {
+        while (hull.length>=2) {
+          const a=hull[hull.length-2], b=hull[hull.length-1];
+          if ((b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x)>0) break;
+          hull.pop();
+        }
+        hull.push(p);
+      }
+      hull.pop();
+      return hull;
+    }
+    const hull=halfHull(points).concat(halfHull(points.reverse()));
+    if (hull.length<3) {ctx.clip(mesh.skin,'evenodd');return;}
+    ctx.clip(trace(new Path2D(),hull));
+    const aperture=new Path2D();
+    const xs=hull.map(p=>p.x), ys=hull.map(p=>p.y);
+    aperture.rect(Math.min(...xs)-1,Math.min(...ys)-1,Math.max(...xs)-Math.min(...xs)+2,Math.max(...ys)-Math.min(...ys)+2);
+    trace(aperture,ring(eye.upper,eye.lower));
+    ctx.clip(aperture,'evenodd');
+  }
+  function protectMouthOpening(ctx, center, mesh, profile, ink) {
+    // Traced ink winds clockwise around pigment and counterclockwise around
+    // holes (teeth, a straw, or other unpainted pixels inside the shape).
+    const holes = ink?.filter(points=>points.reduce((area,p,i)=>{
+      const q=points[(i+1)%points.length];
+      return area+p.x*q.y-p.y*q.x;
+    },0)<0);
+    function exclude(points) {
+      const opening = new Path2D();
+      opening.rect(center.x-16,center.y-16,32,32);
+      trace(opening,points);
+      ctx.clip(opening,'evenodd');
+    }
+    if (profile && mesh) exclude(ring(mesh.lip[2],mesh.lip[3]));
+    for (const hole of holes || []) {
+      exclude(hole.map(p=>({x:center.x+p.x,y:center.y+p.y})));
+    }
   }
   function bounded(value, low, high) { return Math.max(low, Math.min(high, value)); }
 
@@ -543,7 +608,7 @@
   // The face oval follows the outer jaw and temples. In profile the nose and
   // lips project outside that oval. Clip these features to their own measured
   // surfaces so the paint reaches the visible silhouette.
-  function paintProfileNose(ctx, mesh, nose, style, size, light) {
+  function paintProfileNose(ctx, mesh, nose, style, size, light, transform) {
     const ridge = [168,6,197,195,5,4,1,19,94,2];
     const wing = mesh.nearMeshSide ? [326,327,294,278,279] : [97,98,64,48,49];
     const patch = ridge.concat(wing).map(i => mesh.points[i]);
@@ -551,7 +616,7 @@
     const center = {x:0.90*nose.x+0.10*side.x, y:0.90*nose.y+0.10*side.y};
     ctx.save();
     ctx.clip(trace(new Path2D(),patch));
-    paintNose(ctx,center,style,size,mesh.nose,light);
+    paintNose(ctx,center,style,size,mesh.nose,light,transform);
     ctx.restore();
   }
 
@@ -643,6 +708,7 @@
     }
     const localNose = toFace(nose);
     const localMouth = toFace(mouth);
+    const localEyes = [toFace(leftEye),toFace(rightEye)];
     const turn = faceTurn(localNose, localMouth);
     const mesh = geometry(face, warped, toFace, anchors, eyes);
     let cheekGeometry = mesh;
@@ -655,14 +721,51 @@
     }
     const paintArea = profile ? {...anchors, leftEye:{x:center.x-dx/2,y:center.y-dy/2},
       rightEye:{x:center.x+dx/2,y:center.y+dy/2}} : anchors;
+    const edits = sizes?.featureTransforms;
+    const eyeMatrices = edits && localEyes.map((p,i)=>featureMatrix(edits[i ? 'rightEye' : 'leftEye'],p));
+    const noseMatrix = featureMatrix(edits?.nose,localNose);
+    const mouthMatrix = featureMatrix(edits?.mouth,localMouth);
+    const extra = [];
+    // Reserve the transformed footprint in the material crop, including a large
+    // sparse stamp that may extend past the opposite side of a near-profile face.
+    function reserve(matrix, p, width, height) {
+      const x = Math.abs(matrix[0])*width + Math.abs(matrix[2])*height;
+      const y = Math.abs(matrix[1])*width + Math.abs(matrix[3])*height;
+      extra.push({x:p.x-x,y:p.y-y},{x:p.x+x,y:p.y+y});
+    }
+    eyeMatrices?.forEach((mat,i)=>{
+      if (!mat || !paintedEyes[i]) return;
+      const size = sizeFactor(i ? sizes.rightEye : sizes.leftEye);
+      reserve(mat,localEyes[i],size*.66,size*.89);
+    });
+    if (noseMatrix && noseOpacity) {
+      const size = sizeFactor(sizes.nose);
+      reserve(noseMatrix,localNose,.30*size,.25*size);
+    }
+    if (mouthMatrix && mouthOpacity) {
+      let x=.73, y=.25;
+      if (inkLips) {
+        for (const ring of inkLips) for (const p of ring) {
+          x=Math.max(x,Math.abs(p.x)); y=Math.max(y,Math.abs(p.y));
+        }
+      } else if (mesh) {
+        for (const arc of mesh.lip) for (const p of arc) {
+          const reach=Math.hypot(p.x-localMouth.x,p.y-localMouth.y)*1.8;
+          x=Math.max(x,reach); y=Math.max(y,reach);
+        }
+      }
+      const size = sizeFactor(sizes.mouth);
+      reserve(mouthMatrix,localMouth,x*size,y*size);
+    }
     window.ClownMaterial.apply(ctx, paintArea, (layer, light) => {
       layer.save();
       layer.translate(center.x, center.y);
       layer.transform(dx, dy, -dy, dx, 0, 0);
       layer.globalAlpha *= Math.min(intensity, 1);
       layer.save();
-      if (mesh) layer.clip(mesh.skin, 'evenodd');
+      if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
       layer.save();
+      if (mesh && profile) layer.clip(mesh.skin,'evenodd');
       const drawnFeatures = inkLips || inkEyes?.some(Boolean);
       if (!profile && !drawnFeatures) layer.globalAlpha *= measuredNose;
       // Avoid spreading a full-face wash into the background of a partial fit.
@@ -680,15 +783,20 @@
         if (!paintedEyes[i]) continue;
         const size = sizeFactor(i ? sizes?.rightEye : sizes?.leftEye);
         const eye = mesh?.eyes[i];
-        const p = toFace(i ? rightEye : leftEye);
+        const p = localEyes[i];
         layer.save();
         layer.globalAlpha *= paintedEyes[i];
+        if (profile && mesh) {
+          if (i===(eyes[0]>=eyes[1] ? 0 : 1)) clipProfileEye(layer,mesh,eye);
+          else layer.clip(mesh.skin,'evenodd');
+        }
         if (inkEyes?.[i]) {
           const pupil = inkEyes[i], stencil = new Path2D();
           stencil.rect(-5, -5, 10, 10);
           stencil.ellipse(p.x, p.y, pupil.rx, pupil.ry, -Math.atan2(sin,cos), 0, Math.PI*2);
           layer.clip(stencil, 'evenodd');
         }
+        if (eyeMatrices?.[i]) layer.transform(...eyeMatrices[i]);
         paintEye(layer, p, side, style, turn, size, eye, sizes?.croppedEyeReach ?? face?.croppedEyeReach);
         if (eye) paintLash(layer, eye, style, size);
         layer.restore();
@@ -698,6 +806,10 @@
       if (mouthOpacity > 0) {
         layer.save();
         layer.globalAlpha *= mouthOpacity;
+        if (mouthMatrix) {
+          protectMouthOpening(layer,localMouth,mesh,profile,inkLips);
+          layer.transform(...mouthMatrix);
+        }
         if (inkLips) {
           const path = new Path2D(), size = sizeFactor(sizes?.mouth);
           for (const ring of inkLips) trace(path, ring);
@@ -711,11 +823,11 @@
       }
       if (noseOpacity > 0) {
         layer.globalAlpha *= noseOpacity;
-        if (profile && mesh) paintProfileNose(layer, mesh, localNose, style, sizeFactor(sizes?.nose), light);
-        else paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light);
+        if (profile && mesh) paintProfileNose(layer, mesh, localNose, style, sizeFactor(sizes?.nose), light,noseMatrix);
+        else paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light,noseMatrix);
       }
       layer.restore();
-    }, source, overlayOnly);
+    }, source, overlayOnly, extra);
   }
 
   window.ClownPaint = { draw, lipIndices: [...new Set(lipContours.flat())] };
