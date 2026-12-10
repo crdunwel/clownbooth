@@ -54,14 +54,15 @@ function subject(guide, changes = {}) {
   };
 }
 
-function createRenderer(drawingFaces) {
+function createRenderer(drawingFaces, detectInBox) {
   let calls = 0, drawn = [];
   const window = {
     ClownMesh:{
       sameFace:(a,b) => Math.hypot(a.anchors.nose.x-b.anchors.nose.x,a.anchors.nose.y-b.anchors.nose.y) < 7,
-      referenceFace:() => ({inferred:true})
+      referenceFace:() => ({inferred:true}),
+      detectInBox
     },
-    ClownPhoto:{drawingFaces,async animationFaces(canvas) { calls++; return canvas.people; }},
+    ClownPhoto:{drawingFaces,profileFromMesh:face=>face,async animationFaces(canvas) { calls++; return canvas.people; }},
     ClownPaint:{lipIndices:[0],draw(ctx, points, look, intensity, sizes, geometry) {
       drawn.push({points,look, ...(sizes.inkLips && {inkLips:sizes.inkLips}), mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
         ...(sizes.featureTransforms && {transforms:sizes.featureTransforms}),
@@ -101,6 +102,37 @@ const alice = {anchors:anchors(30), texture:0};
 const aliceMoving = {anchors:anchors(35), texture:0};
 const bob = {anchors:anchors(92), texture:2};
 const closeUp = {anchors:anchors(62,30,23), texture:5, noseOpacity:0, mouthOpacity:0};
+
+test('a motion-aligned crop can replace a sparse fit that jumps off the face',async()=>{
+  const dense=shift=>{
+    const guide=anchors(56+shift,29,30);
+    return {anchors:guide,mesh:Array.from({length:478},()=>({...guide.nose,z:0}))};
+  };
+  const measured=dense(4), wrong={anchors:{...measured.anchors,leftEye:{x:33,y:38},rightEye:{x:84,y:22}}};
+  function sample(shift,person) {
+    const canvas=frame(42);
+    for (let y=19;y<65;y++) for (let x=32+shift;x<82+shift;x++) {
+      const noise=Math.sin((x-shift)*13.7+y*71.9)*15271;
+      canvas.data.fill(24+205*(noise-Math.floor(noise)),4*(y*width+x),4*(y*width+x)+3);
+    }
+    canvas.people=[person];
+    return canvas;
+  }
+  const original=dense(0);
+  const pictures=[sample(0,original),sample(2,dense(2)),sample(4,wrong)];
+  const wearer=subject(original.anchors,{geometry:original});
+  let calls=0;
+  const engine=createRenderer(undefined,async()=>{calls++;return [measured];});
+  const fit=await engine.render(timeline(pictures),[wearer]);
+  assert.equal(calls,1);
+  assert.equal(fit.frames[2][0].points.leftEye.x,measured.anchors.leftEye.x);
+  assert.equal(fit.frames[2][0].points.rightEye.x,measured.anchors.rightEye.x);
+
+  const unrelated=createRenderer(undefined,async()=>[dense(57)]);
+  const rejected=await unrelated.render(timeline(pictures),[wearer]);
+  const originalFit=await createRenderer().render(timeline(pictures),[wearer]);
+  assert.equal(JSON.stringify(rejected.frames[2]),JSON.stringify(originalFit.frames[2]));
+});
 
 test('new arrivals use their own fit, cuts clear paint, repeated renders reuse tracks',async () => {
   const engine = createRenderer();
@@ -877,6 +909,75 @@ test('a measured profile follows separate eye, nose and lip patches through dete
   assert.deepEqual(Array.from(visibleProfile.eyes),[0,1]);
   assert.equal(visibleProfile.mouth,1);
   assert.equal(visibleProfile.nose,0,'a flat region beyond the silhouette cannot wear nose paint');
+});
+
+test('a profile accepted before the placement frame replaces its temporary sparse paint',async()=>{
+  const front=anchors(49,15,19), lower=anchors(54,33,20), poster=anchors(54,39,20);
+  function profile(points) {
+    return {anchors:points,mesh:Array.from({length:478},()=>({...points.nose,z:0})),
+      profile:true,profileSpan:34,leftEyeOpacity:1,rightEyeOpacity:0,noseOpacity:1,mouthOpacity:1};
+  }
+  const moving=anchors(49,21,19);
+  const one=[frame(38,[{anchors:front,speckled:true}]),frame(38,[{anchors:moving,speckled:true}]),
+    frame(38,[{anchors:lower,speckled:true}]),frame(38,[{anchors:poster,texture:4}])];
+  one[1].people=[profile(lower)];
+  one[2].people=[profile(lower)];
+  one[3].people=[profile(poster)];
+  const faces=[subject(poster,{...profile(poster),geometry:profile(poster)})];
+  const source=timeline(one,{fitFrameIndex:3,fitPoster:one[3]});
+  const engine=createRenderer();
+  const result=await engine.render(source,faces);
+  assert.equal(engine.facesAt(source,0)[0].slot,1,'the first sparse proposal gets a temporary slot');
+  assert.deepEqual(result.frames.map(row=>row.length),[1,1,1,1]);
+  assert.equal(result.frames[1][0].profile,true);
+
+  const neighbor=anchors(86,15,19);
+  const group=one.map((image,i)=>i<2 ? frame(38,[{anchors:i ? lower : front,speckled:true},
+    {anchors:neighbor,speckled:true}]) : image);
+  group[1].people=[profile(lower)];
+  const distinct=await createRenderer().render(timeline(group,{fitFrameIndex:3}),faces);
+  assert.ok(distinct.frames[1].some(face=>Math.abs(face.points.nose.x-neighbor.nose.x)<2),
+    'a separate nearby person keeps their paint despite dropping detection on the same frame');
+});
+
+test('a last measured turn carries only visible features through a sustained detection gap',async()=>{
+  const guide={
+    leftEye:{x:39,y:23},rightEye:{x:56,y:25},nose:{x:35,y:37},mouth:{x:45,y:51}
+  };
+  function sample(shift,detect=false,coverLip=false,depth=9) {
+    const pixels=frame(42);
+    for (let y=11;y<=66;y++) for (let x=20+shift;x<=71+shift;x++) {
+      const srcX=x-shift;
+      if (coverLip && Math.hypot(srcX-guide.mouth.x,y-guide.mouth.y)<13) continue;
+      const noise=Math.sin(srcX*13.7+y*71.9)*15271;
+      pixels.data.fill(24+205*(noise-Math.floor(noise)),4*(y*width+x),4*(y*width+x)+3);
+    }
+    if (detect) {
+      const shifted=Object.fromEntries(Object.entries(guide).map(([key,p])=>[key,{x:p.x+shift,y:p.y}]));
+      const mesh=Array.from({length:478},()=>({...shifted.nose,z:0}));
+      [mesh[33],mesh[133]]=[{x:37+shift,y:23,z:depth},{x:41+shift,y:23,z:depth}];
+      [mesh[263],mesh[362]]=[{x:50+shift,y:25,z:-depth},{x:62+shift,y:25,z:-depth}];
+      pixels.people=[{anchors:shifted,mesh}];
+    }
+    return pixels;
+  }
+  const continued=[sample(0,true),sample(5,true),sample(9),sample(12),sample(13),
+    ...Array.from({length:10},()=>sample(13)),sample(13,false,true),sample(13),frame(225)];
+  const result=await createRenderer().render(timeline(continued),[subject(guide)],{discoverFaces:false});
+  assert.deepEqual(Array.from(result.frames[1][0].eyes),[1,1]);
+  for (let i=2;i<continued.length-1;i++) {
+    const [face]=result.frames[i];
+    assert.ok(face,'continuous wearer on frame '+i);
+    assert.deepEqual(Array.from(face.eyes),[0,1],'the hidden eye stays unpainted');
+    const shift=i===2 ? 9 : i===3 ? 12 : 13;
+    assert.ok(Math.abs(face.points.rightEye.x-guide.rightEye.x-shift)<1);
+    assert.equal(face.mouth,i===15 ? 0 : 1);
+  }
+  assert.equal(result.frames.at(-1).length,0);
+
+  const headOn=[sample(0,true,false,1),sample(5,true,false,1),sample(9)];
+  const frontal=await createRenderer().render(timeline(headOn),[subject(guide)],{discoverFaces:false});
+  assert.deepEqual(Array.from(frontal.frames[2][0].eyes),[1,1],'foreshortening alone does not hide an eye');
 });
 
 test('Single follows a measured profile opening back out toward the camera',async()=>{

@@ -455,6 +455,63 @@
       shape:ref.shape,matchedFrame:ref.index};
   }
 
+  // A measured head can be turning out of view before it meets the
+  // still-photo profile threshold. Require independent depth, eyelid
+  // foreshortening and nose displacement before hiding the far eye.
+  function turningProfile(ref) {
+    const {shape,anchors} = ref || {};
+    if (!shape?.data || ref.profile || ref.manual) return;
+    const m=shape.data;
+    const lids=[[33,133],[263,362]].map(([a,b])=>{
+      const x=(m[3*a]+m[3*b])/2,y=(m[3*a+1]+m[3*b+1])/2,z=(m[3*a+2]+m[3*b+2])/2;
+      return {x,y,z,width:Math.hypot(m[3*a]-m[3*b],m[3*a+1]-m[3*b+1])};
+    }).sort((a,b)=>a.z-b.z);
+    const [near,far]=lids, depth=far.z-near.z;
+    const profileSpan=Math.hypot(depth,near.x-far.x,near.y-far.y);
+    const dx=far.x-near.x,dy=far.y-near.y,separation=Math.hypot(dx,dy);
+    if (separation<3 || depth<.61*profileSpan || far.width>.58*near.width) return;
+    const nose=anchors.nose;
+    if (((nose.x-near.x)*dx+(nose.y-near.y)*dy)/(separation*separation)<1.12) return;
+    const left=Math.hypot(near.x-anchors.leftEye.x,near.y-anchors.leftEye.y)<
+      Math.hypot(near.x-anchors.rightEye.x,near.y-anchors.rightEye.y);
+    return {...ref,profile:true,profileSpan,leftEyeOpacity:Number(left),rightEyeOpacity:Number(!left)};
+  }
+
+  function followTurningProfile(origin, state, predicted, gray, w, h, sx, sy) {
+    const template=state?.template || origin;
+    let fit=followProfileMesh(template,predicted,gray,w,h,sx,sy,Boolean(state?.stable));
+    const eye=origin.leftEyeOpacity ? 'leftEye' : 'rightEye';
+    const sample=track=>({...track,gray,index:origin.index});
+    if (state?.stable) {
+      const {recent}=state;
+      // A blink or expression can spoil an old template. A recent frame where
+      // all three features matched the locked template may fill a brief gap,
+      // but only close to the predicted anchors and never by guessing again.
+      if (recent && (!fit?.noseOpacity || !fit?.mouthOpacity)) {
+        const check=followProfileMesh(recent,predicted,gray,w,h,sx,sy,true);
+        const close=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)<.18*origin.profileSpan;
+        if (check && close(check.anchors[eye],fit?.anchors[eye] || predicted[eye])) {
+          if (!fit && check.noseOpacity && check.mouthOpacity &&
+              ['nose','mouth'].every(key=>close(check.anchors[key],predicted[key]))) return {fit:check,state:{...state,recent:null}};
+          if (fit && !fit.mouthOpacity && check.mouthOpacity && close(check.anchors.mouth,predicted.mouth)) {
+            fit={...fit,anchors:{...fit.anchors,mouth:check.anchors.mouth},mouthOpacity:1};
+            return {fit,state:{...state,recent:null}};
+          }
+        }
+      }
+      if (fit) return {fit,state:{...state,recent:fit.noseOpacity && fit.mouthOpacity ? sample(fit) : null}};
+      return;
+    }
+    // While the shape is still changing, advance the template only after
+    // separately matching the eye, nose and lip. Lock the template once it
+    // stabilizes, so later guesses cannot drift onto a nearby edge or hair.
+    if (!fit?.noseOpacity || !fit?.mouthOpacity) return;
+    const shift=Math.hypot(fit.anchors[eye].x-template.anchors[eye].x,fit.anchors[eye].y-template.anchors[eye].y);
+    const calm=shift<.10*origin.profileSpan && state ? state.calm+1 : 0;
+    const next=sample(fit);
+    return {fit,state:{template:next,recent:next,calm,stable:calm>=2}};
+  }
+
   // Eye matches can carry the head past the edge, but cannot establish that
   // the lips are still exposed. Check separate patches along the last measured
   // mouth against the current pixels before painting its extrapolated shape.
@@ -666,6 +723,34 @@
       profileCheek:face.profileCheek && shift(face.profileCheek)};
   }
 
+  // Recheck a sudden sparse reading against a crop centered on the observed
+  // motion. This can recover a mesh when a turn confused the full-image scan.
+  async function recheckSparseTurn(canvas, prediction, candidate, signal) {
+    if (!candidate || candidate.mesh || candidate.profile || candidate.inkEyes || candidate.inkLips ||
+        !(prediction.support >= 3) || !window.ClownMesh?.detectInBox) return;
+    const a=prediction.anchors, size=span(a);
+    if (size<24) return;
+    const errors=face=>features.map(key=>Math.hypot(a[key].x-face.anchors[key].x,a[key].y-face.anchors[key].y));
+    const original=errors(candidate);
+    if (original.filter(error=>error>.22*size).length<2 || original[2]>.42*size) return;
+    const side=3*size;
+    const x=(a.leftEye.x+a.rightEye.x+a.nose.x+a.mouth.x)/4;
+    const y=(a.leftEye.y+a.rightEye.y+2*a.nose.y)/4;
+    const box={x:x-side/2,y:y-side/2,width:side,height:side};
+    let fits;
+    try {
+      fits=await window.ClownMesh.detectInBox(canvas,box,signal);
+    } catch {
+      signal.throwIfAborted();
+      return null;
+    }
+    if (fits.length!==1) return null;
+    const result=window.ClownPhoto.profileFromMesh(fits[0],canvas.width,canvas.height);
+    const retried=errors(result), sum=values=>values.reduce((total,v)=>total+v,0);
+    if (retried.every(error=>error<.35*size) && sum(retried)<.75*sum(original)) return result;
+    return null;
+  }
+
   function packMesh(face, previous) {
     const visibility = featureVisibility(face);
     if (!face.mesh) return {anchors:face.anchors, sparse:true, ...visibility};
@@ -755,6 +840,17 @@
     return Math.hypot(eyeCenterX,eyeCenterY) < small*0.95;
   }
 
+  function supersedesEarlyFit(profile, sparse) {
+    if (!profile?.mesh || !profile.profile) return false;
+    const ratio=span(profile.anchors)/span(sparse);
+    if (ratio<.8 || ratio>1.42) return false;
+    const eye=profile.leftEyeOpacity ? 'leftEye' : 'rightEye';
+    return [[eye,.45],['nose',.60],['mouth',.67]].every(([key,radius])=>{
+      const p=profile.anchors[key], q=sparse[key];
+      return Math.hypot(p.x-q.x,p.y-q.y)<radius*profile.profileSpan;
+    });
+  }
+
   function tracker(source, faces, discoverFaces) {
     const manual = faces.map(face => Boolean(face.manuallyPlaced));
     const bases = faces.map(face => {
@@ -772,7 +868,7 @@
       trackingCache.set(source,cache);
     }
     const allCached = cache.frames.length === source.frameCount;
-    const references = [], identities = [], gaps = [], held = [];
+    const references = [], identities = [], gaps = [], held = [], turning = [];
     let previous = [], prevGray, rotation = 0, lastScan = -1, lastDeep = -1, elapsed = 0;
     const ratio = Math.min(1, 224/Math.max(source.width,source.height));
     const w = Math.max(1, Math.round(source.width*ratio)), h = Math.max(1, Math.round(source.height*ratio));
@@ -799,9 +895,9 @@
       // Long-held frames deserve a fresh measurement even at low frame rates.
       elapsed += Math.max(20, Number(delay) || 100);
       const priorAppearance = references.map(ref => ref?.appearance);
-      if (cut) { references.fill(null); held.fill(null); }
+      if (cut) { references.fill(null); held.fill(null); turning.fill(null); }
       let tracks = cache.frames[index];
-      let predictions, search, redrawn;
+      let predictions, search, redrawn, corrected;
       if (!tracks) {
         const slots = Math.max(bases.length, previous.length);
         predictions = Array.from({length:slots}, (_,i) => {
@@ -875,6 +971,15 @@
         for (const {i,j} of pairs.sort((a,b) => a.cost-b.cost)) {
           if (!matches.has(i) && !used.has(j)) { matches.set(i,j); used.add(j); }
         }
+        // Leave at most one extra model call per frame, even in group clips.
+        if (!cut && !atFit) for (const [slot,j] of matches) {
+          const ref=references[slot];
+          if (!previous[slot]?.visible || !ref?.shape?.data || index-ref.index>5 || ref.profile) continue;
+          const fit=await recheckSparseTurn(canvas,predictions[slot],candidates[j],signal);
+          if (fit===undefined) continue;
+          if (fit && !candidates.some((other,k)=>k!==j && overlapsFace(fit,other))) corrected={slot,fit};
+          break;
+        }
         // A thin ink outline can disappear in the detector thumbnail. A
         // previous drawn face justifies checking nearby current pixels even
         // if a crop change gave the new reading a different tracking slot.
@@ -939,6 +1044,16 @@
                 ...featureVisibility(ref), mouthOpacity:ref.mouthOpacity && mouthSupport(ref,eyeFit,gray,w,h,sx,sy)};
             }
           }
+          const turn=!cut && old?.visible && !manual[i] && !candidate?.mesh &&
+            elapsed-ref?.elapsed<=heldProfileMaxAge && turningProfile(ref);
+          if (turn && (turning[i] || index-ref.index<=2)) {
+            const following=followTurningProfile(turn,turning[i],anchors,gray,w,h,sx,sy);
+            if (following && !candidates.some(face=>face!==candidate && face.mesh && overlapsFace(following.fit,face))) {
+              turning[i]=following.state;
+              return following.fit;
+            }
+            turning[i]=null;
+          }
           const boundary = ref && !cut && (ref.profile || nearEdge(anchors,source.width,source.height) || nearEdge(ref.anchors,source.width,source.height));
           // A four-point detector can confidently invent a second eye when a
           // real one leaves the image. Prefer matching the visible parts of the
@@ -970,8 +1085,14 @@
           if (candidate && !old?.visible) return {...packMesh(candidate), visible:true, measured:true};
           // Allow a brief model dropout between discovery scans. Manual points
           // can keep tracking longer while multiple local patches still agree.
+          // Before the placement frame, a person can appear under a
+          // temporary discovery slot. If their profile is then measured in a
+          // registered slot, the old sparse prediction must not paint twice.
+          const registeredProfile=!cut && index<referenceIndex && i>=bases.length && ref?.shape?.sparse &&
+            !ref.inkLips && !ref.inkEyes && !ref.profile && pairs.some(pair=>pair.i===i &&
+              faces.some((_,slot)=>matches.get(slot)===pair.j) && supersedesEarlyFit(candidates[pair.j],anchors));
           if (!cut && ref && matched && (manual[i] || index-ref.index <= 5) &&
-              !candidates.some(face => overlapsFace({anchors},face))) {
+              !registeredProfile && !candidates.some(face => overlapsFace({anchors},face))) {
             return {anchors, visible:true, shape:ref.shape, ...featureVisibility(ref),
               mouthOpacity:ref.mouthOpacity && Math.min(ref.mouthOpacity,mouthSupport(ref,anchors,gray,w,h,sx,sy))};
           }
@@ -1024,13 +1145,13 @@
         }
       }
       cache.delays[index] = delay;
-      cache.frames[index] = tracks;
       tracks.forEach((track,i) => {
         if (track.measured) {
           const sample = appearance(track.anchors,gray,w,h,sx,sy);
           references[i] = {gray, anchors:track.anchors, appearance:sample, shape:track.data || track.sparse ? track : null,
             ...featureVisibility(track), manual:atFit && manual[i], index, elapsed};
           held[i]=null;
+          turning[i]=null;
           if (i < bases.length && (!identities[i] || atFit)) identities[i] = sample;
         }
         gaps[i] = track.visible ? 0 : (gaps[i] || 0)+1;
@@ -1038,7 +1159,12 @@
       rotation = tracks.find(track => track.visible && track.scanRotation != null)?.scanRotation ?? (cut ? 0 : rotation);
       previous = tracks;
       prevGray = gray;
-      return tracks;
+      // The crop repairs this frame's sparse measurement. The full scan
+      // still decides when to switch pose on subsequent frames.
+      cache.frames[index] = corrected && tracks[corrected.slot]?.measured && tracks[corrected.slot].sparse
+        ? tracks.map((track,i)=>i===corrected.slot ? {...packMesh(corrected.fit),visible:true,measured:true} : track)
+        : tracks;
+      return cache.frames[index];
     }
     return {bases, follow, cache};
   }
@@ -1547,6 +1673,41 @@
     return center.reduce((sum,value)=>sum+value,0)/center.length;
   }
 
+  // A brief profile dropout can come from the old nose patch falling out
+  // of date while the eye and mouth still track. Require both nearby nose
+  // measurements to reach the current pixels independently.
+  function recoverProfileNose(cache,frames,cuts,i,slot,target,sx,sy) {
+    if (!target.partial || !target.profile || !target.shape?.data || target.noseOpacity ||
+        target.noseOnBackground || !target.mouthOpacity || target.inkEyes || target.inkLips ||
+        cache.subjects[slot]?.manuallyPlaced) return;
+    const {images,width:w,height:h}=cache;
+    const eye=target.leftEyeOpacity ? 'leftEye' : 'rightEye';
+    const anchors=target.anchors;
+    const support=[];
+    for (const direction of [-1,1]) {
+      for (let step=1;step<=3;step++) {
+        const index=i+direction*step, peer=frames[index]?.[slot];
+        if (!images[index] || cuts[Math.max(index,index-direction)] || !peer?.visible ||
+            !peer.partial || !peer.profile || peer.matchedFrame!==target.matchedFrame ||
+            peer.noseOnBackground || !peer.mouthOpacity ||
+            peer.leftEyeOpacity!==target.leftEyeOpacity || peer.rightEyeOpacity!==target.rightEyeOpacity) return;
+        if (!peer.noseOpacity) continue;
+        const shift=measuredFeatureOffset(images[index],images[i],'nose',peer,target,w,h,sx,sy,.34);
+        if (!shift) return;
+        support.push({index,x:anchors.nose.x+shift.x,y:anchors.nose.y+shift.y,
+          opacity:peer.noseOpacity});
+        break;
+      }
+    }
+    const [before,after]=support;
+    if (!after || after.index-before.index>4 ||
+        cache.delays.slice(before.index,after.index).reduce((ms,delay)=>ms+delay,0)>420 ||
+        Math.hypot(before.x-after.x,before.y-after.y)>.14*target.profileSpan) return;
+    const nose={x:(before.x+after.x)/2,y:(before.y+after.y)/2};
+    if (noseOverBackground(images[i],w,h,sx,sy,nose,anchors[eye],anchors.mouth,target.profileSpan)) return;
+    return {nose,noseOpacity:Math.min(before.opacity,after.opacity)};
+  }
+
   // A redetected ink face can jitter on alternating pupil or nostril strokes.
   // Average only landmarks that can be carried onto this image by its own
   // texture. A true pan, rotation or expression is applied before averaging.
@@ -1614,6 +1775,9 @@
         }
         if (anchors.mouth) frames[i][slot]={...target,anchors,shape:prev};
       }
+      const recoveredNose=recoverProfileNose(cache,original,cuts,i,slot,target,sx,sy);
+      if (recoveredNose) frames[i][slot]={...frames[i][slot],anchors:{...frames[i][slot].anchors,nose:recoveredNose.nose},
+        noseOpacity:recoveredNose.noseOpacity};
       if (!measured(target)) continue;
       const shifts={leftEye:[],rightEye:[],nose:[]};
       for (const dir of [-1,1]) for (let step=1;step<=4;step++) {
