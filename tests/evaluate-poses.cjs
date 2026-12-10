@@ -3,26 +3,32 @@
 const {readdirSync, readFileSync} = require('node:fs');
 const {join, resolve} = require('node:path');
 const {pathToFileURL} = require('node:url');
+const {parseArgs} = require('node:util');
 
 async function main() {
-  const [directory, selection] = process.argv.slice(2);
-  if (selection && selection !== '--tilted') throw Error('The optional selection is --tilted.');
-  if (!directory) throw Error('Pass the path to the extracted Head Pose Image Database.');
+  const {values, positionals} = parseArgs({
+    allowPositionals:true, options:{tilted:{type:'boolean'},compound:{type:'boolean'},yunet:{type:'boolean'}}
+  });
+  if (positionals.length !== 1) throw Error('Pass the path to the extracted Head Pose Image Database.');
+  if (values.tilted && values.compound) throw Error('Choose either --tilted or --compound.');
+  const [directory] = positionals;
+  const pitchDegrees = values.compound ? 30 : values.tilted ? 15 : 0;
+  const pans = pitchDegrees ? [75,90] : [0,30,60,75,90];
   const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
   const browser = await chromium.launch();
   const page = await browser.newPage();
   try {
-    await page.goto(pathToFileURL(resolve(__dirname, '../offline/clown-booth.html')).href);
+    const url = pathToFileURL(resolve(__dirname, '../offline/clown-booth.html'));
+    if (values.yunet) url.searchParams.set('yunet','1');
+    await page.goto(url.href);
     console.log('file,pan,tilt,located,faces,profile_inside');
     for (const person of readdirSync(directory).sort().filter(name => /^Person\d\d$/.test(name))) {
       for (const name of readdirSync(join(directory,person)).sort()) {
         const sample = /^person\d\d2\d\d([+-]\d+)([+-]\d+)\.jpg$/.exec(name);
         if (!sample) continue;
         const tilt = Number(sample[1]), pan = Number(sample[2]);
-        const pitch = Number(person.slice(-2)) % 2 ? 15 : -15;
-        const include = selection === '--tilted' ? tilt === pitch && [75,90].includes(Math.abs(pan)) :
-          tilt === 0 && [0,30,60,75,90].includes(Math.abs(pan));
-        if (!include) continue;
+        const pitch = Number(person.slice(-2)) % 2 ? pitchDegrees : -pitchDegrees;
+        if (tilt !== pitch || !pans.includes(Math.abs(pan))) continue;
         const file = join(directory,person,name);
         const bytes = readFileSync(file).toString('base64');
         const box = readFileSync(file.replace(/\.jpg$/,'.txt'),'utf8').split(/\r?\n/).slice(3,7).map(Number);

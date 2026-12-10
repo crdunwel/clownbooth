@@ -1,0 +1,10 @@
+{
+  "name": "clownbooth-yunet-build",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "assemblyscript": "0.28.9",
+    "onnx-proto": "8.0.1"
+  }
+}

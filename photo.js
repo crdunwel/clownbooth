@@ -614,6 +614,141 @@
     }
   }
 
+  const yuNetTrial = window.location && new URLSearchParams(window.location.search).get('yunet') === '1';
+  let yuNetLoading, yuNetRetryAfter = 0;
+
+  function loadYuNet() {
+    if (window.ClownYuNet) return Promise.resolve(window.ClownYuNet);
+    if (!yuNetLoading) {
+      yuNetLoading = new Promise(resolve => {
+        const script = document.createElement('script');
+        function finish() {
+          clearTimeout(timer);
+          script.remove();
+          script.onload = script.onerror = null;
+          resolve(window.ClownYuNet || null);
+        }
+        const timer = setTimeout(finish, 5000);
+        script.onload = script.onerror = finish;
+        script.src = window.ClownAssets.url('assets/yunet/detect.js');
+        document.head.append(script);
+      }).finally(() => { yuNetLoading = null; });
+    }
+    return yuNetLoading;
+  }
+
+  // YuNet predicts both eyes and both corners of the mouth, including ones
+  // hidden behind the nose. A strong lateral nose displacement identifies
+  // the farther eye to hide. Even a confident box can have a poor mouth fit.
+  function yuNetGuide(hit) {
+    if (!hit) return null;
+    const {box,eyes,nose,mouthCorners} = hit;
+    if (!(hit.confidence >= .90) || !box || !eyes || !nose || !mouthCorners ||
+        eyes.length !== 2 || mouthCorners.length !== 2) return null;
+    if (![box.x,box.y,box.width,box.height,...[...eyes,nose,...mouthCorners].flatMap(p => [p?.x,p?.y])].every(Number.isFinite) ||
+        Math.min(box.width,box.height) < 16) return null;
+    const mid = {x:(eyes[0].x+eyes[1].x)/2,y:(eyes[0].y+eyes[1].y)/2};
+    const mouth = {x:(mouthCorners[0].x+mouthCorners[1].x)/2,y:(mouthCorners[0].y+mouthCorners[1].y)/2};
+    let [leftEye,rightEye] = eyes;
+    if ((rightEye.x-leftEye.x)*(mouth.y-mid.y) < (rightEye.y-leftEye.y)*(mouth.x-mid.x)) {
+      [leftEye,rightEye] = [rightEye,leftEye];
+    }
+    const dx = rightEye.x-leftEye.x, dy = rightEye.y-leftEye.y, distance = Math.hypot(dx,dy);
+    if (distance < 2 || distance > .78*box.height) return null;
+    const down = p => ((p.y-mid.y)*dx-(p.x-mid.x)*dy)/distance;
+    const mouthDepth = down(mouth), noseDepth = down(nose);
+    if (mouthDepth < .10*box.height || mouthDepth > .80*box.height ||
+        noseDepth < -.04*box.height || noseDepth > mouthDepth+.08*box.height) return null;
+    const yaw = ((nose.x-mid.x)*dx+(nose.y-mid.y)*dy)/(distance*distance);
+    return {anchors:{leftEye,rightEye,nose,mouth}, confidence:hit.confidence, yaw};
+  }
+
+  function yuNetSparse(guide, frame, mean, box) {
+    const {anchors,confidence,yaw} = guide;
+    const profile = Math.abs(yaw) > .45;
+    if (!profile) return supportsSparseFace(guide,frame,mean,[guide]) ?
+      {anchors,confidence,inferred:true,detected:true} : null;
+    const key = yaw > 0 ? 'leftEye' : 'rightEye';
+    const span = Math.max(Math.hypot(anchors.leftEye.x-anchors.rightEye.x,anchors.leftEye.y-anchors.rightEye.y),.34*box.height);
+    const scale = frame.scale, p = anchors[key];
+    const eye = refine(mean,{x:p.x*scale,y:p.y*scale},span*scale,false);
+    if (eye.x<1 || eye.y<1 || eye.x>=frame.width-1 || eye.y>=frame.height-1) return null;
+    const core = mean(eye.x,eye.y,.09*span*scale,.045*span*scale);
+    const surround = mean(eye.x,eye.y,.23*span*scale,.16*span*scale);
+    if (contrast(surround,core) < .06) return null;
+    // A five-point profile does not outline the lips or even establish that
+    // the nose tip is on skin. Paint only the independently supported eyelid.
+    return {anchors:{...anchors,[key]:{x:eye.x/scale,y:eye.y/scale}},confidence,
+      profile:true,inferred:true,detected:true,profileSpan:span,
+      leftEyeOpacity:Number(key==='leftEye'),rightEyeOpacity:Number(key==='rightEye'),noseOpacity:0,mouthOpacity:0};
+  }
+
+  async function yuNetFaces(source, frame, denseReady, signal) {
+    if (!yuNetTrial || performance.now() < yuNetRetryAfter) return [];
+    signal?.throwIfAborted();
+    const request = new AbortController();
+    const stop = () => request.abort();
+    signal?.addEventListener('abort',stop,{once:true});
+    const deadline = setTimeout(stop,2500);
+    const stopped = new Promise(resolve => request.signal.addEventListener('abort',() => resolve([]),{once:true}));
+    async function recover() {
+      const detector = await loadYuNet();
+      request.signal.throwIfAborted();
+      if (!detector) throw Error('YuNet unavailable');
+      const hits = await detector.detect(source,request.signal);
+      request.signal.throwIfAborted();
+      const found = [];
+      let mean;
+      for (const hit of hits.slice(0,8)) {
+        const guide = yuNetGuide(hit);
+        if (!guide) continue;
+        let face;
+        if (denseReady) {
+          // Require agreement with the independent keypoints before using a
+          // detailed mesh from this crop. A turned profile also gets a mirror.
+          const turned = Math.abs(guide.yaw) > .45;
+          const near = guide.yaw > 0 ? 'leftEye' : 'rightEye';
+          const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
+          for (const mirror of turned ? [false,true] : [false]) {
+            let raw;
+            try { raw = await window.ClownMesh.detectInBox(source,hit.box,request.signal,mirror); }
+            catch { request.signal.throwIfAborted(); break; }
+            request.signal.throwIfAborted();
+            face = profileFacesFromMesh(raw,source.width,source.height).find(candidate => {
+              const a = candidate.anchors, b = guide.anchors;
+              if (turned && (!candidate.profile || distance(a[candidate.leftEyeOpacity ? 'leftEye' : 'rightEye'],
+                  b[near]) > .15*hit.box.height)) return false;
+              return distance(a.nose,b.nose) < .22*hit.box.height && distance(a.mouth,b.mouth) < .22*hit.box.height;
+            });
+            if (face) break;
+          }
+        }
+        if (!face) {
+          mean ||= brightnessReader(frame.image);
+          face = yuNetSparse(guide,frame,mean,hit.box);
+        }
+        if (face && !found.some(old => window.ClownMesh.sameFace(old,face))) found.push(face);
+      }
+      // A newly localized frontal drawing can supply its actual ink contours
+      // once the drawing fitter has eye and mouth seeds in the right place.
+      return found.some(face => face.inferred && !face.profile)
+        ? window.ClownDrawing.fit(frame,found).slice(0,found.length) : found;
+    }
+    try {
+      const result = await Promise.race([recover(),stopped]);
+      signal?.throwIfAborted();
+      if (request.signal.aborted) yuNetRetryAfter = performance.now()+30000;
+      return result;
+    } catch {
+      signal?.throwIfAborted();
+      yuNetRetryAfter = performance.now()+30000;
+      return [];
+    } finally {
+      clearTimeout(deadline);
+      signal?.removeEventListener('abort',stop);
+    }
+  }
+
   function drawingFaces(canvas, sparseHints = []) {
     return window.ClownDrawing.fit(animationPixels(canvas), sparseHints);
   }
@@ -650,8 +785,9 @@
         }
       } catch { signal?.throwIfAborted(); }
     }
-    const drawn=window.ClownDrawing.fit(frame,faces);
-    return !drawn.length && denseReady && search ? reflectedProfiles(canvas,signal) : drawn;
+    let drawn=window.ClownDrawing.fit(frame,faces);
+    if (!drawn.length && denseReady && search) drawn=await reflectedProfiles(canvas,signal);
+    return !drawn.length && search && yuNetTrial ? yuNetFaces(canvas,frame,denseReady,signal) : drawn;
   }
 
   async function fit(canvas, probe = false, signal) {
@@ -701,6 +837,7 @@
       }
       if (pixels) faces=window.ClownDrawing.fit(pixels,faces);
       if (!faces.length && !probe && denseReady) faces=await reflectedProfiles(canvas,signal);
+      if (!faces.length && !probe && yuNetTrial) faces=await yuNetFaces(canvas,pixels || animationPixels(canvas),denseReady,signal);
       if (faces.length) {
         const anchors=faces[0].anchors;
         return {faces,anchors,sizes:measureSizes(canvas,anchors),estimated:true,detected:true};

@@ -82,7 +82,8 @@ async function addModelDirectory(dir) {
     if (!bodyArtEnabled && bodyArtAssets.has(path)) continue;
     if (entry.isDirectory()) { await addModelDirectory(path); continue; }
     let bytes = await read(path);
-    if (dir === 'assets/effects' && ['gif-source.js', 'gif-render.js', 'video-source.js', 'body-art.js', 'mp4-export.js'].includes(entry.name)) {
+    if ((dir === 'assets/yunet' && entry.name.endsWith('.js')) ||
+        (dir === 'assets/effects' && ['gif-source.js', 'gif-render.js', 'video-source.js', 'body-art.js', 'mp4-export.js'].includes(entry.name))) {
       const result = await transform(bytes, { loader: 'js', target: ['es2022', 'safari16.4'], minify: true });
       bytes = Buffer.from(result.code);
     }
@@ -100,7 +101,7 @@ async function addModelDirectory(dir) {
     embeddedAssets.push('<script type="application/octet-stream" id="' + id + '" data-mime="' + mime + '">' + bytes.toString('base64') + '</script>');
   }
 }
-for (const dir of ['assets/vision', 'assets/effects']) await addModelDirectory(dir);
+for (const dir of ['assets/vision', 'assets/effects', 'assets/yunet']) await addModelDirectory(dir);
 
 function withManifest(html, assets) {
   if (!html.includes(assetMapTag)) throw new Error('Missing deferred asset manifest');

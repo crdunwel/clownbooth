@@ -14,6 +14,8 @@ On iPhone and iPad, open the image’s save options and choose **Save Image** or
 
 [Open Clown Booth](https://clownbooth.com/)
 
+**Profile detection trial.** Open the same photo or clip in the [YuNet trial](https://clownbooth.com/?yunet=1) to compare the fit. When the booth finds no face, it can load a small on-device detector and try the face mesh again around a suggested region. On a steep profile it can paint just the visible eye if the image supports it. You can still adjust the four points. [Evaluation](tests/pose-evaluation.md#compact-yunet-trial)
+
 ## Build
 
 Use Node.js 22 or later and npm. Run these commands from the repository directory.

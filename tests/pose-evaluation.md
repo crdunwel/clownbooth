@@ -32,3 +32,32 @@ The source archive used for this run had SHA-256 `5629cb428f38c65ba0220f480ea53b
 ## Illustrated faces and animation
 
 The supplied development GIF has 185 frames. The new fit traces the exposed lips on 55 of 55 rear-view frames, left all 28 phone-only frames clear, and preserved pupils throughout a 29-frame eye close-up. Those numbers describe this GIF. Separate regression fixtures cover independent drawn faces, mirrored and rolled muzzle silhouettes, occluding straws, and ear, button and chart negatives. Those fixtures cannot establish accuracy for every drawing style. On nine other illustrations the pipeline still missed two and produced misplaced proposals on two.
+
+## Compact YuNet trial
+
+The [trial editor](https://clownbooth.com/?yunet=1) tries YuNet when the existing face, profile, and drawing fitters return no faces. It uses the proposed box to try the 478-point mesh again. When the mesh is inconclusive on a steep profile, an eye needs local image contrast before it receives paint. A frame where the original fitters already recognized someone takes the original path, even if another face is missing.
+
+The four lazily fetched files total 67,375 bytes (65.8 KiB) as built, including the worker, loader, WebAssembly and weights. Compressing each file locally gave 58.1 KiB with gzip level 9 and 57.3 KiB with Brotli quality 6. The shared studio JavaScript grew by 1.4 KiB gzipped. The earlier general ONNX runtime's WebAssembly file alone measured 10.73 MiB raw, 2.84 MiB gzipped and 2.14 MiB with Brotli. These are transfer-size estimates. The offline HTML embeds its assets.
+
+We compared the 60,012-byte symmetric 8-bit weights to the original YuNet in Chromium on the 135 level-head portraits above. The two versions had the same detection count on every portrait. Across the 635 proposed landmarks, the 95th percentile displacement was 1.2 source pixels and the largest was 12.8 pixels. Using 7-bit weights saved 6.5 KiB but moved an anchor almost eight pixels on a previously missed profile. [Model and build details](../detector/yunet/README.md)
+
+The editor comparison uses the normal upload control in Chromium. A localized face has its four-point center inside the annotated face rectangle. The 60 compound-angle images are from the same people as the level-head set, with a new set of views.
+
+| Chromium photo uploads | Ordinary editor | With YuNet |
+| --- | ---: | ---: |
+| Level-head portraits localized | 128/135 | 132/135 |
+| Steep yaw with 30° up or down pitch, localized | 50/60 | 54/60 |
+| Near eye within 12% of face width on scorable compound full profiles | 18/24 | 19/24 |
+
+All four newly recovered level-head profiles had the painted eye's anchor within 12% of face width of a manual eye annotation. We marked the near eye before running the trial. Of the 30 compound full profiles, six had no reliable eye label. All 179 previously detected portraits produced the same rendered pixels. Of 11 no-face controls uploaded as independent stills, both versions marked the same five illustrated phone close-ups. The full animated phone sequence stayed clear in both versions. On a separate WebKit spot check, the trial recovered three profiles and both versions suggested two overlapping faces on a fourth.
+
+On a constructed 2.7-second sequence containing moving profiles and cuts to blank frames, we compared the painted output frame by frame. GIF coverage rose from 13/18 to 18/18 face frames. The visible eye was within 12% of the face width on 17/18 trial frames, up from 13/18. Both versions kept all nine blank frames clear. In MP4 export, coverage rose from 22/43 to 43/43 face frames. One blank frame had stray paint in the original export and none in the trial. The exported H.264 video and AAC audio both ran 2.7 seconds. Repeated frames of the same two subjects measure continuity on this clip.
+
+We also exported the supplied 185-frame illustrated GIF with the same styles in both editors, forcing Classic on the three frames around the reported smile. The two decoded GIFs had identical pixels on all 185 frames, including the mouth. Frame delays and loop count matched. YuNet provides no lip correction where the illustration fitter already found a face.
+
+To compare locally, run the pose evaluator once with each command below and repeat with the optional `--yunet` flag.
+
+```sh
+node tests/evaluate-poses.cjs /path/to/extracted-dataset
+node tests/evaluate-poses.cjs /path/to/extracted-dataset --compound
+```

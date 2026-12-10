@@ -203,6 +203,23 @@
     }
     return best;
   }
+  // A box supplied by an independent detector is a better crop than a second
+  // uniform grid. Keep all 478 points in the original photograph's coordinates.
+  async function detectInBox(source, box, signal, mirrored = false) {
+    const task = await model('IMAGE');
+    signal.throwIfAborted();
+    const side = 1.25 * Math.max(box.width, box.height);
+    const x = box.x + (box.width - side)/2, y = box.y + (box.height - side)/2;
+    const crop = document.createElement('canvas');
+    crop.width = crop.height = 256;
+    const ctx = crop.getContext('2d');
+    if (mirrored) { ctx.translate(crop.width,0); ctx.scale(-1,1); }
+    ctx.drawImage(source,x,y,side,side,0,0,crop.width,crop.height);
+    const result = task.detect(crop);
+    return mirrored ? readFaces(result,0,0,crop.width,crop.height)
+      .map(f => unreflectFace(f,side,side,crop.width,crop.height,x,y)) : readFaces(result,x,y,side,side);
+  }
+
   function offsets(full, size, limit) {
     const count = Math.min(limit, Math.ceil((full - size) / (0.78 * size)) + 1);
     return Array.from({ length: count }, (_, i) => count === 1 ? 0 : (full - size) * i / (count - 1));
@@ -447,5 +464,5 @@
     return reference;
   }
 
-  window.ClownMesh = { detect, animationDetect, unreflectFace, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
+  window.ClownMesh = { detect, animationDetect, unreflectFace, detectInBox, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
 })();
