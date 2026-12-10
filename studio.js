@@ -151,6 +151,7 @@
         const edits = selected ? adjustments : face.adjustments;
         const newPlacement = canvas === fitPhoto && selected && replaceProfile;
         const sizes = newPlacement ? {} : featureVisibility(face);
+        sizes.sequence = Boolean(current.animation);
         sizes.hiddenFeatures = canvas === fitPhoto && selected ? draftHiddenFeatures : face.hiddenFeatures;
         sizes.featureTransforms = canvas === fitPhoto && selected ? draftFeatureTransforms : face.featureTransforms;
         for (const feature of [...featureNames, 'cheeks']) {
@@ -1272,7 +1273,7 @@
       }
       if (window.ClownMesh.faceAtPoint(known, point)) return null;
       // A turned head can have a recognizable eyelid even when the mesh misses it.
-      const candidates = await window.ClownPhoto.animationFaces(source, job.signal, {search:true});
+      const candidates = await window.ClownPhoto.animationFaces(source, job.signal, {search:true,sequence:Boolean(portrait.animation)});
       return window.ClownMesh.faceAtPoint(candidates.filter(face =>
         !known.some(person => window.ClownMesh.sameFace(person, face))), point);
     }
@@ -1551,7 +1552,7 @@
           // people attached to their pins even before the first encode finishes.
           raw = portrait.faces.some(face => face.detected || face.manuallyPlaced) || portrait.modeOverride === false
             ? await window.ClownGifRender.trackedFacesAt(clip,index,portrait.faces,portrait.modeOverride !== false,signal)
-            : await window.ClownPhoto.animationFaces(canvas,signal,{search:true});
+            : await window.ClownPhoto.animationFaces(canvas,signal,{search:true,sequence:true});
           signal.throwIfAborted();
           rawByFrame.set(index,raw);
         }

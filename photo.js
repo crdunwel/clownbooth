@@ -434,6 +434,57 @@
     }));
   }
 
+  // Dark video can still show facial detail. This veto requires a broad,
+  // nearly uniform black patch at an eye and either a bright background
+  // opening at the nose or several equally flat, black feature locations.
+  // Apply it to animation observations only, before the tracker propagates
+  // the accidental fit through neighboring frames.
+  function isSilhouette(face, {gray,width,height,scale}) {
+    if (face.inkEyes || face.inkLips || face.profile) return false;
+    const a=face.anchors;
+    const span=Math.hypot(a.rightEye.x-a.leftEye.x,a.rightEye.y-a.leftEye.y)*scale;
+    const rx=Math.max(1,Math.round(span*.14)), ry=Math.max(1,Math.round(span*.11));
+    function core(p) {
+      const cx=Math.round(p.x*scale),cy=Math.round(p.y*scale);
+      if (cx-rx<0 || cx+rx>=width || cy-ry<0 || cy+ry>=height) return null;
+      let dark=0, sum=0, count=0;
+      for (let y=cy-ry;y<=cy+ry;y++) for (let x=cx-rx;x<=cx+rx;x++) {
+        const value=gray[y*width+x];
+        count++; sum+=value;
+        if (value<=20) dark++;
+      }
+      const luma=sum/count;
+      return {black:dark/count>=.66 && luma<24,luma};
+    }
+    const left=core(a.leftEye),right=core(a.rightEye),nose=core(a.nose),mouth=core(a.mouth);
+    if (!(left?.black || right?.black) || !nose) return false;
+    // A bright nose above a dark, readable mouth can be a real drawn face.
+    return nose.luma>=110 && mouth?.luma>=65 &&
+      nose.luma>6.2*Math.min(left?.luma ?? Infinity,right?.luma ?? Infinity) ||
+      nose.black && mouth?.black && [left,right,nose,mouth].every(part=>part?.luma<=15);
+  }
+
+  function overlapsForehead(a, b) {
+    const center=p=>({x:(p.leftEye.x+p.rightEye.x)/2,y:(p.leftEye.y+p.rightEye.y)/2});
+    const eye=center(a);
+    const c=center(b), x=b.rightEye.x-b.leftEye.x, y=b.rightEye.y-b.leftEye.y, d2=x*x+y*y;
+    const scale=Math.hypot(a.rightEye.x-a.leftEye.x,a.rightEye.y-a.leftEye.y)/Math.sqrt(d2);
+    if (d2<64 || scale<.7 || scale>1.5) return false;
+    const along=p=>((p.x-c.x)*x+(p.y-c.y)*y)/d2;
+    const down=p=>((p.y-c.y)*x-(p.x-c.x)*y)/d2;
+    // The proposed lower features must occupy the existing wearer's
+    // forehead and eye area. Neighboring faces land outside this strip.
+    return Math.abs(along(eye))<.75 && [a.nose,a.mouth].every(p=>Math.abs(along(p))<.51) &&
+      down(eye)<-2/3 && down(eye)>-1.65 && down(a.mouth)>-.28 && down(a.mouth)<.49;
+  }
+
+  function layeredAboveMesh(sparse, measured, previous) {
+    if (!sparse.inferred || sparse.mesh || sparse.profile || sparse.inkEyes || sparse.inkLips) return false;
+    return measured.some(face=>face.mesh && !face.profile && overlapsForehead(sparse.anchors,face.anchors) &&
+      previous.some(p=>Math.hypot(face.anchors.nose.x-p.anchors.nose.x,face.anchors.nose.y-p.anchors.nose.y)<
+        .40*Math.hypot(face.anchors.rightEye.x-face.anchors.leftEye.x,face.anchors.rightEye.y-face.anchors.leftEye.y)));
+  }
+
   // Sparse detectors can also mistake a lens, cheek or painted mark on a
   // confirmed face for a second, smaller face. Use the actual mesh outline;
   // neighboring people may still have overlapping detection rectangles.
@@ -822,7 +873,38 @@
     return window.ClownDrawing.fit(animationPixels(canvas, maxDimension), sparseHints);
   }
 
-  async function animationFaces(canvas, signal, {search=false,rotation=0,photographic=false}={}) {
+  // Catchlights inferred from black-and-white hatching can look like a pair
+  // of pupils. Dense alternating ink below their midpoint can belong to the
+  // same hair texture, so leave a two-eye guess there unpainted.
+  function checkLineArtFaces(frame, faces) {
+    const unconfirmed = face => face.inferred && !face.mesh && !face.profile && !face.inkLips;
+    if (!faces.some(unconfirmed)) return faces;
+    const {gray,width,height,scale}=frame;
+    let extreme=0, black=0;
+    for (const value of gray) {
+      if (value<54) black++;
+      if (value<54 || value>207) extreme++;
+    }
+    if (black<gray.length*.04 || extreme<gray.length*.88) return faces;
+    return faces.filter(face=>{
+      if (!unconfirmed(face)) return true;
+      const {leftEye:a,rightEye:b}=face.anchors, dx=(b.x-a.x)*scale, dy=(b.y-a.y)*scale;
+      const span=Math.hypot(dx,dy);
+      if (span<9) return true;
+      const x=Math.round((a.x+b.x)*scale/2-.4*dy), y=Math.round((a.y+b.y)*scale/2+.4*dx);
+      const radius=Math.ceil(span*.12);
+      let dark=0, bright=0, cells=0;
+      for (let row=Math.max(0,y-radius);row<=Math.min(height-1,y+radius);row++) {
+        for (let col=Math.max(0,x-radius);col<=Math.min(width-1,x+radius);col++) {
+          const value=gray[row*width+col];
+          dark+=value<80; bright+=value>180; cells++;
+        }
+      }
+      return !(dark>cells*.24 && bright>cells*.13);
+    });
+  }
+
+  async function animationFaces(canvas, signal, {search=false,rotation=0,photographic=false,sequence=false}={}) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width,canvas.height)<24) return [];
     let dense=[],denseReady=false;
@@ -868,7 +950,9 @@
         hasTwoEyelids(face.anchors,frame.scale,mean));
     }
     if (!drawn.length && denseReady && search) drawn=await reflectedProfiles(canvas,signal);
-    return yuNetTrial && (search || drawn.length) ? yuNetFaces(canvas,frame,denseReady,signal,drawn) : drawn;
+    if (yuNetTrial && (search || drawn.length)) drawn=await yuNetFaces(canvas,frame,denseReady,signal,drawn);
+    return sequence ? checkLineArtFaces(frame,drawn).filter(face=>
+      !isSilhouette(face,frame) && !layeredAboveMesh(face,dense,previous)) : drawn;
   }
 
   async function fit(canvas, probe = false, signal) {
@@ -935,7 +1019,7 @@
     let confirmedCount = 0;
     async function inspect(canvas, index) {
       const photographic = best?.faces.some(face => face.mesh && !face.inferred && !face.inkLips && !face.inkEyes);
-      const faces = await animationFaces(canvas, probes.signal, {search:true,photographic});
+      const faces = await animationFaces(canvas, probes.signal, {search:true,photographic,sequence:true});
       probes.signal.throwIfAborted();
       // A pair of weak proposals on a turning head can be its eye and ear.
       // Prefer a frame with independently measured features for user edits.
@@ -984,5 +1068,6 @@
     }
   }
 
-  window.ClownPhoto = { load, fit, profileFromMesh, profileFacesFromMesh, animationFaces, drawingFaces, fitAnimation, fitVideo:fitAnimation, measureSizes, template };
+  window.ClownPhoto = { load, fit, profileFromMesh, profileFacesFromMesh, animationFaces, drawingFaces, fitAnimation, fitVideo:fitAnimation,
+    measureSizes, template, overlapsForehead };
 })();

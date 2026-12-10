@@ -119,3 +119,23 @@ test('a folded profile jaw does not crop the near brow or expose the pupil to pi
   assert.ok(stencil.some(p=>!p.contains(.1,0)),'the pupil stays clear');
   assert.ok(stencil.some(p=>!p.contains(1.1,-.16)),'paint cannot escape the measured orbital surface');
 });
+
+test('a turning animation can use the measured nose outside the jaw outline without changing stills', () => {
+  const a={leftEye:{x:50,y:48},rightEye:{x:81,y:48},nose:{x:48,y:65},mouth:{x:56,y:82}};
+  const mesh=Array.from({length:478},()=>({x:68,y:49,z:0}));
+  for (const [i,x,y] of [[10,62,27],[152,62,89],[234,57,54],[454,78,54],[4,47,64],[98,54,67],
+    [327,53,67],[326,52,66],[294,51,69],[278,53,71],[279,55,69]]) mesh[i]={x,y,z:0};
+  let clip, brushClip;
+  const layer={globalAlpha:1,save(){},restore(){},translate(){},transform(){},rotate(){},scale(){},
+    createRadialGradient(){return {addColorStop(){}};},fillRect(){},
+    clip(path,rule){clip=rule ?? 'local surface';},drawImage(){brushClip=clip;}};
+  const ctx={createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),putImageData(){}};
+  const window={ClownMesh:{warp:()=>mesh},ClownMaterial:{apply(context,area,draw){draw(layer);}}};
+  runInNewContext(paint,{window,document:{createElement:()=>({getContext:()=>ctx})},
+    Path2D:class {moveTo(){} lineTo(){} closePath(){}}});
+  for (const sequence of [false,true]) {
+    const sizes={sequence,hiddenFeatures:{leftEye:true,rightEye:true,mouth:true,cheeks:true}};
+    window.ClownPaint.draw({},a,'pierrot',1,sizes,{mesh,anchors:a});
+    assert.equal(brushClip,sequence ? 'local surface' : 'evenodd');
+  }
+});

@@ -108,3 +108,52 @@ test('an extra sparse face in a photo needs two distinct eyelids',async()=>{
   assert.equal((await run(true)).length,2,'independently supported neighboring eyes survive');
   assert.equal((await run(false,false)).length,1,'an isolated sparse drawing keeps its usual fallback');
 });
+
+test('a flat silhouette is rejected only in sequence analysis, and low-light detail still counts',async()=>{
+  const width=180,height=120;
+  const anchors={leftEye:point(60,45),rightEye:point(90,45),nose:point(76,64),mouth:point(75,79)};
+  const mesh=Array.from({length:478},()=>point(75,60,0));
+  const dense={anchors,mesh};
+  async function analyze(sample, sequence, face) {
+    const data=new Uint8ClampedArray(width*height*4);
+    for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+      const i=4*(y*width+x);
+      data.fill(sample(x,y),i,i+3);
+      data[i+3]=255;
+    }
+    const document={createElement(){return {getContext(){return {drawImage(){},getImageData(){return {width,height,data}}};}};}};
+    const window={ClownMesh:{animationDetect:async()=>[face],sameFace:()=>false},
+      ClownLandmarks:{detectMany:async()=>[]},ClownDrawing:{fit:(_frame,faces)=>faces}};
+    runInNewContext(readFileSync(join(__dirname,'..','photo.js'),'utf8'),{window,document});
+    return window.ClownPhoto.animationFaces({width,height},undefined,{sequence});
+  }
+  const flat=()=>8, opening=(x,y)=>Math.abs(x-76)<=9 && y>=56 && y<=88 ? 165 : 8;
+  const drawnFace=(x,y)=>opening(x,y)===165 && y>73 ? 8 : opening(x,y);
+  assert.equal((await analyze(flat,true,dense)).length,0,'blank black anatomy cannot seed a mesh track');
+  assert.equal((await analyze(opening,true,dense)).length,0,'a bright background opening is not a nose');
+  assert.equal((await analyze(drawnFace,true,dense)).length,1,'a dark mouth below a bright nose is not an opening');
+  assert.equal((await analyze(flat,false,dense)).length,1,'still-path fallback is preserved');
+  assert.equal((await analyze((x,y)=>9+(x*7+y*3)%24,true,dense)).length,1,'a real low-light texture is not a silhouette');
+});
+
+test('a second animation proposal on the same forehead does not become a new wearer',async()=>{
+  const width=180,height=140;
+  const anchors={leftEye:point(74,65),rightEye:point(102,65),nose:point(88,83),mouth:point(88,96)};
+  const head={anchors,mesh:Array.from({length:478},()=>point(88,75))};
+  const fake={inferred:true,anchors:{leftEye:point(76,37),rightEye:point(105,37),nose:point(94,56),mouth:point(89,68)}};
+  const person={inferred:true,anchors:Object.fromEntries(Object.entries(fake.anchors).map(([k,p])=>[k,point(p.x+47,p.y)]))};
+  const data=new Uint8ClampedArray(width*height*4).fill(200);
+  for (const {anchors:{leftEye,rightEye}} of [fake,person]) for (const eye of [leftEye,rightEye]) {
+    for (let y=eye.y-2;y<=eye.y+2;y++) for (let x=eye.x-8;x<=eye.x+8;x++) {
+      data.fill(38,4*(y*width+x),4*(y*width+x)+3);
+    }
+  }
+  const document={createElement(){return {getContext(){return {drawImage(){},getImageData(){return {width,height,data}}};}};}};
+  const window={ClownMesh:{animationDetect:async()=>[head],sameFace:()=>false},ClownLandmarks:{detectMany:async()=>[]},
+    ClownDrawing:{fit:(_frame,faces)=>[...faces,fake,person]}};
+  runInNewContext(readFileSync(join(__dirname,'..','photo.js'),'utf8'),{window,document});
+  const analyze=options=>window.ClownPhoto.animationFaces({width,height},undefined,options);
+  assert.deepEqual(Array.from(await analyze({photographic:[head]})),[head,fake,person]);
+  assert.deepEqual(Array.from(await analyze({photographic:[head],sequence:true})),[head,person]);
+  assert.deepEqual(Array.from(await analyze({sequence:true})),[head,fake,person]);
+});

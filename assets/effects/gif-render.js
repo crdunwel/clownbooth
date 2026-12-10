@@ -812,7 +812,7 @@
         let candidates = [];
         try {
           candidates = redrawn || (window.ClownPhoto?.animationFaces
-            ? await window.ClownPhoto.animationFaces(canvas,signal,{search,rotation:cut ? 0 : rotation,
+            ? await window.ClownPhoto.animationFaces(canvas,signal,{search,sequence:true,rotation:cut ? 0 : rotation,
                 photographic:cut ? [] : references.filter((ref,i)=>previous[i]?.visible && ref?.shape?.data &&
                   index-ref.index<=6 && !ref.inkEyes && !ref.inkLips)})
             : await window.ClownMesh.detect(canvas,'FRAME'));
@@ -957,7 +957,20 @@
         });
         if (discoverFaces) {
           for (let j = 0; j < candidates.length; j++) {
-            if (used.has(j) || tracks.some(t => t.visible && overlapsFace(t,candidates[j]))) continue;
+            const candidate=candidates[j];
+            if (used.has(j) || tracks.some(t => t.visible && overlapsFace(t,candidate))) continue;
+            // A full mesh can also land on a forehead during a dip or hand
+            // occlusion. Require a close match to the established trajectory
+            // before using the continuing sparse face to veto a new wearer.
+            if (!cut && candidate.mesh && !candidate.profile && tracks.some((track,i)=>{
+              const old=previous[i];
+              if (!old?.visible || !old.measured || !track.measured || !track.sparse || track.profile ||
+                  track.inkEyes || track.inkLips) return false;
+              const a=track.anchors, b=old.anchors;
+              const distance=span(a);
+              return features.filter(k=>Math.hypot(a[k].x-b[k].x,a[k].y-b[k].y)<.31*distance).length>=3 &&
+                window.ClownPhoto.overlapsForehead?.(candidate.anchors,a);
+            })) continue;
             let i = tracks.findIndex((t,k) => k >= bases.length && !t.visible);
             if (i === -1) i = tracks.length;
             if (i >= bases.length + 8) break;
@@ -1728,7 +1741,7 @@
           {look:edit.look ?? newFaceLook?.look, intensity:edit.intensity ?? newFaceLook?.intensity};
         if (!style.look || !(style.intensity > 0)) continue;
         const points = fitPoints(basis,edit.anchors,anatomy,edit.rotation);
-        const sizes = {...edit.sizes,...featureVisibility(edit.replaceProfile ? {} : edit)};
+        const sizes = {...edit.sizes,...featureVisibility(edit.replaceProfile ? {} : edit),sequence:true};
         if (sizes.inkLips) sizes.mouth = (edit.adjustments?.mouth ?? 1)*(edit.adjustments?.all ?? 1);
         window.ClownPaint.draw(paint,points,style.look,style.intensity/100,
           sizes,edit.geometry || window.ClownMesh.referenceFace(),canvas);
@@ -1749,7 +1762,7 @@
         const anchors = fit ? fitPoints(correction?.basis || motion.bases[i],fit.anchors,anatomy,fit.rotation) : anatomy;
         const manual = edit?.replaceProfile;
         const savedVisibility=correction?.exact && edit.profile != null ? edit : track;
-        const sizes = {...fit?.sizes,...featureVisibility(manual ? {} : savedVisibility)};
+        const sizes = {...fit?.sizes,...featureVisibility(manual ? {} : savedVisibility),sequence:true};
         if (sizes.inkLips) sizes.mouth = (fit?.adjustments?.mouth ?? 1)*(fit?.adjustments?.all ?? 1);
         const geometry = manual ? window.ClownMesh.referenceFace() : correction?.exact && edit.geometry ? edit.geometry :
           unpackMesh(track.shape || track,fit?.geometry || (track.profile ? null : window.ClownMesh.referenceFace()));

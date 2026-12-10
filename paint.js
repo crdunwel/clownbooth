@@ -480,7 +480,8 @@
     if (!warped) return null;
     const points = warped.map(toFace);
     const coords = indices => indices.map(i => points[i]);
-    const skin = trace(new Path2D(), coords(faceOval));
+    const outline = coords(faceOval);
+    const skin = trace(new Path2D(), outline);
     const eyes = eyeContours.map(([top, bottom], i) => {
       const index = face.swapped ? 1-i : i;
       const upper = coords(top), lower = coords(bottom);
@@ -517,7 +518,7 @@
     if (face.swapped) { eyes.reverse(); cheeks.reverse(); }
     const near = eyeVisibility[0] >= eyeVisibility[1] ? 0 : 1;
     const nearMeshSide = face.swapped ? 1-near : near;
-    return { skin, eyes, lip, cheeks, nose, points, nearMeshSide };
+    return { skin, outline, eyes, lip, cheeks, nose, points, nearMeshSide };
   }
 
   function paintLash(ctx, eye, style, size) {
@@ -608,9 +609,9 @@
   // The face oval follows the outer jaw and temples. In profile the nose and
   // lips project outside that oval. Clip these features to their own measured
   // surfaces so the paint reaches the visible silhouette.
-  function paintProfileNose(ctx, mesh, nose, style, size, light, transform) {
+  function paintProfileNose(ctx, mesh, nose, style, size, light, transform, nearSide=mesh.nearMeshSide) {
     const ridge = [168,6,197,195,5,4,1,19,94,2];
-    const wing = mesh.nearMeshSide ? [326,327,294,278,279] : [97,98,64,48,49];
+    const wing = nearSide ? [326,327,294,278,279] : [97,98,64,48,49];
     const patch = ridge.concat(wing).map(i => mesh.points[i]);
     const side = mesh.points[wing[1]];
     const center = {x:0.90*nose.x+0.10*side.x, y:0.90*nose.y+0.10*side.y};
@@ -618,6 +619,16 @@
     ctx.clip(trace(new Path2D(),patch));
     paintNose(ctx,center,style,size,mesh.nose,light,transform);
     ctx.restore();
+  }
+
+  function outsideOutline(outline, point) {
+    let inside = false;
+    for (let i=0,j=outline.length-1; i<outline.length; j=i++) {
+      const a=outline[i], b=outline[j];
+      if ((a.y>point.y)!==(b.y>point.y) &&
+          point.x < a.x+(b.x-a.x)*(point.y-a.y)/(b.y-a.y)) inside=!inside;
+    }
+    return !inside;
   }
 
   function paintProfileLips(ctx, mesh, style, size) {
@@ -802,9 +813,9 @@
         layer.restore();
       }
       layer.restore();
-      if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
       if (mouthOpacity > 0) {
         layer.save();
+        if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
         layer.globalAlpha *= mouthOpacity;
         if (mouthMatrix) {
           protectMouthOpening(layer,localMouth,mesh,profile,inkLips);
@@ -823,8 +834,18 @@
       }
       if (noseOpacity > 0) {
         layer.globalAlpha *= noseOpacity;
-        if (profile && mesh) paintProfileNose(layer, mesh, localNose, style, sizeFactor(sizes?.nose), light,noseMatrix);
-        else paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light,noseMatrix);
+        // During a turn the measured tip may already lie beyond the projected
+        // jaw even though the far eye has started to appear. Use the measured
+        // nose silhouette for that feature alone.
+        const silhouette = mesh && sizes.sequence && Math.abs(turn)>.48 &&
+          outsideOutline(mesh.outline,{x:localNose.x+Math.sign(turn)*.045,y:localNose.y});
+        if (mesh && (profile || silhouette)) {
+          const near = profile ? mesh.nearMeshSide : Number((turn<0)!==Boolean(face.swapped));
+          paintProfileNose(layer, mesh, localNose, style, sizeFactor(sizes?.nose), light,noseMatrix,near);
+        } else {
+          if (mesh) layer.clip(mesh.skin, 'evenodd');
+          paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light,noseMatrix);
+        }
       }
       layer.restore();
     }, source, overlayOnly, extra);
