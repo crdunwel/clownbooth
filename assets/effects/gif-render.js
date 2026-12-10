@@ -547,11 +547,14 @@
     return 0;
   }
 
-  function grayscale(canvas, small) {
+  function trackingPixels(canvas, small) {
     const {width, height} = small.canvas;
     small.drawImage(canvas, 0, 0, width, height);
-    const rgba = small.getImageData(0, 0, width, height).data;
-    const gray = new Uint8Array(width * height);
+    return small.getImageData(0, 0, width, height).data;
+  }
+
+  function grayscale(rgba) {
+    const gray = new Uint8Array(rgba.length/4);
     for (let i = 0; i < gray.length; i++) {
       const p = i * 4;
       gray[i] = (rgba[p]*0.299 + rgba[p+1]*0.587 + rgba[p+2]*0.114) * rgba[p+3]/255;
@@ -578,7 +581,7 @@
     function bodyPixels(canvas) {
       // Video decoders sample fractional-pixel translations differently. Filter
       // high-frequency edges before checking independent body regions.
-      const pixels = grayscale(canvas, small);
+      const pixels = grayscale(trackingPixels(canvas,small));
       const filtered = pixels.slice();
       for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
         const i = y*w+x;
@@ -883,13 +886,13 @@
     cache.height = Math.max(1,Math.floor(h*fraction));
 
     if (!allCached && referenceIndex > 0 && source.fitPoster && !placeholder) {
-      const posterGray = grayscale(source.fitPoster,small);
+      const posterGray = grayscale(trackingPixels(source.fitPoster,small));
       bases.forEach((anchors,i) => { identities[i] = appearance(anchors,posterGray,w,h,sx,sy); });
     }
 
     async function follow(canvas,index,signal,delay) {
       if (allCached) return cache.frames[index];
-      const gray = grayscale(canvas, small);
+      const rgba = trackingPixels(canvas,small), gray = grayscale(rgba);
       const cut = sceneChanged(prevGray, gray);
       const atFit = index === referenceIndex && !placeholder;
       // Long-held frames deserve a fresh measurement even at low frame rates.
@@ -1161,9 +1164,13 @@
       prevGray = gray;
       // The crop repairs this frame's sparse measurement. The full scan
       // still decides when to switch pose on subsequent frames.
-      cache.frames[index] = corrected && tracks[corrected.slot]?.measured && tracks[corrected.slot].sparse
-        ? tracks.map((track,i)=>i===corrected.slot ? {...packMesh(corrected.fit),visible:true,measured:true} : track)
-        : tracks;
+      cache.frames[index] = tracks.map((track,i)=>{
+        const fit=i===corrected?.slot && track.measured && track.sparse
+          ? {...packMesh(corrected.fit),visible:true,measured:true} : track;
+        if (fit.visible && fit.mouthOpacity && !fit.profile && !fit.inkEyes && !fit.inkLips && !manual[i] &&
+            blueMouthCover(rgba,w,h,sx,sy,fit.anchors)) return {...fit,mouthCovered:true};
+        return fit;
+      });
       return cache.frames[index];
     }
     return {bases, follow, cache};
@@ -1884,10 +1891,117 @@
     }
   }
 
+  function eyePatchSample(image,w,x,y) {
+    const left=Math.floor(x), top=Math.floor(y), fx=x-left, fy=y-top;
+    const k=top*w+left;
+    return (image[k]*(1-fx)+image[k+1]*fx)*(1-fy)+(image[k+w]*(1-fx)+image[k+w+1]*fx)*fy;
+  }
+
+  // A fast turn can compress the eye patch before the detector sees a face.
+  // Compare its local contrast with a few narrowed and tilted versions of the
+  // clear eye. A plausible position alone can land on an ear or the hairline.
+  function matchRevealingEye(before,after,w,h,origin,expected,axis,side) {
+    const {x:ax,y:ay}=axis, size=Math.hypot(ax,ay), ux=ax/size, uy=ay/size;
+    const padding=Math.ceil(size*.62)+1;
+    if (Math.min(origin.x,origin.y,w-1-origin.x,h-1-origin.y)<padding) return;
+    const samples=[];
+    for (let y=-4;y<=4;y++) for (let x=-5;x<=5;x++) {
+      const u=x*.09*size,v=y*.09*size;
+      const value=eyePatchSample(after,w,origin.x+u*ux-v*uy,origin.y+u*uy+v*ux);
+      const weight=1-.35*(x*x/25+y*y/16);
+      samples.push({u,v,value,weight});
+    }
+    const mass=samples.reduce((sum,p)=>sum+p.weight,0);
+    const mean=samples.reduce((sum,p)=>sum+p.value*p.weight,0)/mass;
+    const contrast2=samples.reduce((sum,p)=>sum+(p.value-mean)**2*p.weight,0)/mass;
+    if (contrast2<100) return;
+    const limit=Math.min(36,Math.ceil(.53*size)), step=Math.max(1,Math.round(size/28));
+    const readings=[];
+    for (const compression of [.38,.52,.68]) for (const height of [.90,1.15]) for (const tilt of [-.20,0,.20]) {
+      const angle=Math.atan2(uy,ux)+tilt, cos=Math.cos(angle), sin=Math.sin(angle);
+      const stencil=samples.map(({u,v,value,weight})=>({x:u*compression*cos-v*height*sin,y:u*compression*sin+v*height*cos,
+        weight, template:(value-mean)*weight}));
+      for (let y=Math.round(expected.y)-limit;y<=expected.y+limit;y+=step) {
+        for (let x=Math.round(expected.x)-limit;x<=expected.x+limit;x+=step) {
+          if (Math.min(x,y,w-1-x,h-1-y)<padding) continue;
+          const along=side*((x-origin.x)*ux+(y-origin.y)*uy);
+          const across=-(x-expected.x)*uy+(y-expected.y)*ux;
+          if (along<.80*size || Math.abs(across)>.35*size) continue;
+          let sum=0, square=0, covariance=0;
+          for (const p of stencil) {
+            const n=eyePatchSample(before,w,x+p.x,y+p.y);
+            sum+=n*p.weight;
+            square+=n*n*p.weight;
+            covariance+=p.template*n;
+          }
+          const local=sum/mass, variance=square/mass-local*local, brightness=Math.abs(local-mean);
+          if (brightness>30 || variance<.3*contrast2 || variance>2.65*contrast2) continue;
+          const similarity=covariance/(mass*Math.sqrt(contrast2*variance));
+          if (similarity<.73) continue;
+          // A thin line can match the lid itself but may continue sideways as
+          // a glasses arm. Prefer a darker center bounded on both sides.
+          const band=offset=>[-.02,.045,.11].reduce((n,v)=>n+eyePatchSample(before,w,
+            x+size*(offset*cos-v*sin),y+size*(offset*sin+v*cos)),0)/3;
+          const core=Math.min(band(-.19),band(.19))-band(0);
+          if (similarity<.80 && core<.35*Math.sqrt(contrast2)) continue;
+          const score=similarity-.0016*brightness-.045*Math.hypot(x-expected.x,y-expected.y)/size+
+            .0022*Math.max(0,Math.min(40,core));
+          if (score>=.75) readings.push({x,y,tilt,compression,score});
+        }
+      }
+    }
+    readings.sort((a,b)=>b.score-a.score);
+    const best=readings[0];
+    if (best && !readings.some(p=>best.score-p.score<.028 && Math.hypot(best.x-p.x,best.y-p.y)>.65*size)) return best;
+  }
+
+  // Recover only the frame directly before a clear face. The next clear
+  // reading confirms turn direction and places an upper bound on the search.
+  function recoverFastTurnEyes(source,cache,signal) {
+    const {frames,images,width:w,height:h,delays}=cache, sx=w/source.width, sy=h/source.height;
+    function yaw(a) {
+      const {leftEye:l,rightEye:r,nose:n}=a, dx=r.x-l.x,dy=r.y-l.y;
+      return ((n.x-l.x)*dx+(n.y-l.y)*dy)/(dx*dx+dy*dy)-.5;
+    }
+    for (let i=1;i<frames.length-1;i++) {
+      signal.throwIfAborted();
+      if (i-1===source.fitFrameIndex || delays[i-1]>160 || delays[i]>160 ||
+          sceneChanged(images[i-1],images[i]) || sceneChanged(images[i],images[i+1])) continue;
+      for (const [slot,first] of frames[i].entries()) {
+        const next=frames[i+1][slot];
+        if (frames[i-1][slot]?.visible || cache.subjects[slot]?.manuallyPlaced ||
+            !first?.measured || !first.data || first.profile || !next?.measured || !next.data || next.profile) continue;
+        const a=first.anchors,b=next.anchors, size=span(a), opening=yaw(a), side=Math.sign(opening);
+        if (size*sx<14 || Math.abs(opening)<.20 || side*(opening-yaw(b))<.055) continue;
+        const eye=side>0 ? 'leftEye' : 'rightEye', other=side>0 ? 'rightEye' : 'leftEye';
+        if (!first[eye+'Opacity'] || !next[eye+'Opacity']) continue;
+        const axis={x:(a.rightEye.x-a.leftEye.x)*sx,y:(a.rightEye.y-a.leftEye.y)*sy};
+        const origin={x:a[eye].x*sx,y:a[eye].y*sy};
+        const dx=(a[eye].x-b[eye].x)*sx,dy=(a[eye].y-b[eye].y)*sy;
+        const along=side*(dx*axis.x+dy*axis.y)/(axis.x**2+axis.y**2);
+        const across=(dy*axis.x-dx*axis.y)/(axis.x**2+axis.y**2);
+        if (along<.4 || along>1.3 || Math.abs(across)>.36 || side*(a[other].x-b[other].x)<.2*size) continue;
+        const expected={x:origin.x+1.7*dx,y:origin.y+1.7*dy};
+        const fit=matchRevealingEye(images[i-1],images[i],w,h,origin,expected,axis,side);
+        if (!fit) continue;
+        const tx=fit.x/sx,ty=fit.y/sy,cos=Math.cos(fit.tilt),sin=Math.sin(fit.tilt);
+        const anchors=Object.fromEntries(features.map(key=>{
+          const p=a[key],x=p.x-a[eye].x,y=p.y-a[eye].y;
+          return [key,{x:tx+cos*x-sin*y,y:ty+sin*x+cos*y}];
+        }));
+        if (frames[i-1].some(t=>t?.visible && overlapsFace(t,{anchors}))) continue;
+        while (frames[i-1].length<=slot) frames[i-1].push({anchors,visible:false});
+        frames[i-1][slot]={anchors,visible:true,sparse:true,partial:true,profile:true,entranceFrame:i,
+          profileSpan:size*.74,croppedEyeReach:.25*fit.compression,
+          leftEyeOpacity:Number(eye==='leftEye'),rightEyeOpacity:Number(eye==='rightEye'),noseOpacity:0,mouthOpacity:0};
+      }
+    }
+  }
+
   // Compare the mouth in eye-line coordinates so an ordinary camera move
   // does not look like skin crossing the lips.
   function mouthView(gray, width, height, sx, sy, anchors) {
-    const {leftEye:left,rightEye:right,mouth}=anchors;
+    const {leftEye:left,rightEye:right,mouth,nose}=anchors;
     const x=(left.x+right.x)/2,y=(left.y+right.y)/2;
     const dx=right.x-left.x,dy=right.y-left.y,d2=dx*dx+dy*dy;
     const interval=24, stride=49;
@@ -1908,7 +2022,72 @@
     }
     above.sort((a,b)=>a-b);
     below.sort((a,b)=>a-b);
-    return {samples,x:mx,y:my,gap:above[above.length>>1]-below[Math.floor(below.length*.20)]};
+    const upper=above[above.length>>1];
+    const belowNose=((mouth.y-nose.y)*dx-(mouth.x-nose.x)*dy)/d2;
+    return {samples,x:mx,y:my,upper,belowNose,gap:upper-below[Math.floor(below.length*.20)]};
+  }
+
+  // A dark covering has a continuous edge and a matte region that is much
+  // deeper and wider than the lip line. An isolated dark pixel is insufficient.
+  function clothMouthCover(view) {
+    const {samples,x,y,upper}=view, stride=49, bands=[];
+    const dark=Math.min(85,upper*.5);
+    if (upper<65) return;
+    for (let u=-12;u<=12;u+=3) {
+      const at=row=>samples[row*stride+x+u];
+      for (let edge=y-6;edge<=Math.min(y+12,45);edge++) {
+        if (at(edge)>dark || at(edge-1)<=dark ||
+            Math.max(at(edge-2),at(edge-3))<Math.max(.65*upper,at(edge)+35)) continue;
+        let end=edge+1;
+        while (end<57 && at(end)<dark+7) end++;
+        if (end-edge<9) continue;
+        let sum=0,squares=0,length=0;
+        for (let row=edge+2;row<Math.min(end,edge+12);row++) {
+          const value=at(row);
+          sum+=value; squares+=value*value; length++;
+        }
+        const matte=squares/length-(sum/length)**2;
+        const rim=end<55 && Math.max(at(end),at(end+1),at(end+2))>dark+20;
+        if (matte<210) {
+          bands.push({offset:edge-y,u,matte,rim});
+          break;
+        }
+      }
+    }
+    const coherent=bands.filter(b=>bands.some(p=>Math.abs(p.u-b.u)===3 && Math.abs(p.offset-b.offset)<=3));
+    if (coherent.length<5 || coherent.filter(b=>b.matte<65).length<4 ||
+        coherent.filter(b=>b.rim).length<3 || !coherent.some(b=>b.u===0)) return;
+    const center=coherent.find(b=>b.u===0);
+    const near=center.offset<=5 && coherent.filter(b=>b.offset<=6).length>=6;
+    if (near) return {near};
+    // A weak, low edge can come from a mask under visibly exposed lips.
+    // Keep that mouth when its crease spans the expected position.
+    const lipColumns=[-6,-4,-2,0,2,4,6].filter(u=>{
+      const at=row=>samples[row*stride+x+u];
+      const low=Math.min(at(y-2),at(y-1),at(y),at(y+1),at(y+2));
+      return Math.max(at(y-4),at(y-5))-low>=19 && Math.max(at(y+4),at(y+5))-low>=19;
+    });
+    if ((lipColumns.length<5 || view.belowNose<.33) && center.offset<=10) return {near:false};
+  }
+
+  // Sample the same broad fabric area in color while this frame is in memory.
+  // A band at the lips and well below them separates blue cloth from lipstick.
+  function blueMouthCover(rgba,w,h,sx,sy,{leftEye,rightEye,mouth}) {
+    const dx=rightEye.x-leftEye.x,dy=rightEye.y-leftEye.y;
+    if (Math.hypot(dx*sx,dy*sy)<15) return false;
+    const bluePixels=rows=>{
+      let count=0;
+      for (const v of rows) for (let col=-5;col<=5;col++) {
+        const u=col*.07;
+        const x=Math.round((mouth.x+u*dx-v*dy)*sx),y=Math.round((mouth.y+u*dy+v*dx)*sy);
+        if (x<0 || x>=w || y<0 || y>=h) continue;
+        const p=(y*w+x)*4,r=rgba[p],g=rgba[p+1],b=rgba[p+2];
+        if (b-r>25 && g-r>15 && b>=g-4) count++;
+      }
+      return count;
+    };
+    return bluePixels([-.09,0,.09])>=23 && bluePixels([.16,.22,.29])>=25 &&
+      bluePixels([-.91,-.81,-.69])<=14;
   }
 
   function risingMouthPatches(previous, current) {
@@ -1944,7 +2123,7 @@
   // Start a brief paint mask only when patches previously below a clearly
   // visible mouth move upward into it as its dark crease disappears.
   async function suppressCoveredMouths(source, cache, signal) {
-    const {frames,images,width:w,height:h,delays}=cache, states=[];
+    const {frames,images,width:w,height:h,delays}=cache, states=[], cloth=new Array(3);
     const sx=w/source.width,sy=h/source.height;
     let sliceStart=Date.now(), time=0;
     for (const [i,row] of frames.entries()) {
@@ -1955,6 +2134,7 @@
       }
       const cut=sceneChanged(images[i-1],images[i]);
       time+=delays[i] || 100;
+      const surfaces=cloth[i%3]=[];
       for (let slot=0;slot<Math.max(row.length,states.length);slot++) {
         const track=row[slot];
         if (!track?.visible || track.profile || track.inkLips || track.inkEyes || cache.subjects[slot]?.manuallyPlaced) {
@@ -1963,6 +2143,20 @@
         }
         const view=mouthView(images[i],w,h,sx,sy,track.anchors);
         if (!view) {states[slot]=null;continue;}
+        const band=track.mouthOpacity>0 && clothMouthCover(view);
+        surfaces[slot]=band;
+        if (i>=2 && !cut && band?.near && cloth[(i-1)%3]?.[slot]?.near && cloth[(i-2)%3]?.[slot]?.near===false &&
+            !sceneChanged(images[i-2],images[i-1]) && delays[i-2]+delays[i-1]<=300) {
+          // Motion blur can move the fitted mouth above the edge for one frame.
+          // Use the next two observed coverings only within the same trajectory.
+          const last=frames[i-2][slot], next=frames[i-1][slot];
+          const a=last.anchors.nose,b=next.anchors.nose;
+          const size=span(last.anchors), nextSize=span(next.anchors);
+          if (Math.hypot(a.x-b.x,a.y-b.y)<Math.max(size,nextSize)*.85 &&
+              Math.min(size,nextSize)>.7*Math.max(size,nextSize)) {
+            frames[i-2][slot]={...last,mouthCovered:true};
+          }
+        }
         const old=states[slot];
         const state=states[slot]=!old || cut ? {gaps:[], previous:view, moving:false, covered:null} : old;
         const {gaps}=state;
@@ -1980,7 +2174,7 @@
         } else {
           state.moving=false;
         }
-        if (state.covered) frames[i][slot]={...track,mouthCovered:true};
+        if (band?.near || state.covered) frames[i][slot]={...track,mouthCovered:true};
         state.previous=view;
         gaps.push(view.gap);
         if (gaps.length>5) gaps.shift();
@@ -2009,6 +2203,7 @@
     normalizeTrackedWearers(source,result);
     const entrances=await recoverEnteringEyes(source,result,signal);
     recoverRevealedProfiles(source,result);
+    recoverFastTurnEyes(source,result,signal);
     await steadyMeasuredLandmarks(source,result,signal,entrances);
     await suppressCoveredMouths(source,result,signal);
     delete result.moments;

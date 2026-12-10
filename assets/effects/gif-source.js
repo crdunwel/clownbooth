@@ -2,6 +2,7 @@
   'use strict';
 
   const invalid = () => new Error('That GIF could not be read. Try opening another GIF.');
+  const maxDurationMs = 20_000;
   const maxFrames = 600;
   const maxPatchPixels = 250_000_000;
   const previewEdge = 640;
@@ -135,6 +136,10 @@
     const height = Math.max(1, Math.round(source.height * scale));
     const frameCount = source.list.length;
     const delays = source.list.map(f => f.delay);
+    // Count a single pass regardless of how many times the GIF loops.
+    if (frameCount > 1 && delays.reduce((total, delay) => total + delay, 0) > maxDurationMs) {
+      throw new Error('Choose a GIF that’s 20 seconds or shorter.');
+    }
     const cache = width * height * 4 * frameCount <= cacheBytes ? [] : null;
 
     // For larger animations keep a few full-resolution compositor checkpoints

@@ -103,6 +103,32 @@ const aliceMoving = {anchors:anchors(35), texture:0};
 const bob = {anchors:anchors(92), texture:2};
 const closeUp = {anchors:anchors(62,30,23), texture:5, noseOpacity:0, mouthOpacity:0};
 
+test('a broad cloth covering skips lip paint while dark lipstick and an exposed mouth keep it',async()=>{
+  const guide=anchors(64,19,26), wearer=subject(guide);
+  const face={anchors:guide,mesh:Array.from({length:478},()=>({...guide.nose,z:0}))};
+  function sample(style) {
+    const canvas=frame(172);
+    canvas.people=[face];
+    const blue=style.startsWith('blue'), lipstick=style.endsWith('lipstick');
+    for (let y=34;y<72;y++) for (let x=48;x<=80;x++) {
+      const u=(x-guide.mouth.x)/26,v=(y-guide.mouth.y)/26;
+      const top=(style==='under the chin' ? .41 : blue ? -.12 : .07)-.29*u*u;
+      const band=Math.abs(u)<.59 && v>=top && v<top+.69-.49*u*u;
+      const lip=(u/.33)**2+(v/.075)**2<1;
+      if (lipstick ? !lip : !band && !(style==='under the chin' && lip)) continue;
+      const offset=4*(y*width+x);
+      if (blue) canvas.data.set([140,206,239],offset);
+      else canvas.data.fill(27+(x+y)%3,offset,offset+3);
+    }
+    return canvas;
+  }
+  for (const [style,opacity] of [['covered',0],['blue covering',0],['dark lipstick',1],['blue lipstick',1],['under the chin',1]]) {
+    const {frames}=await createRenderer().render(timeline([sample(style),sample(style)]),[wearer]);
+    assert.deepEqual(frames.map(row=>row[0].mouth),[opacity,opacity],style);
+    assert.deepEqual(frames.map(row=>row[0].nose),[1,1],style);
+  }
+});
+
 test('a motion-aligned crop can replace a sparse fit that jumps off the face',async()=>{
   const dense=shift=>{
     const guide=anchors(56+shift,29,30);
@@ -1027,4 +1053,39 @@ test('an advancing foreground covers only the animated mouth until the lips reap
   const held=await engine.render(source,args,{momentEdits:[{frameIndex:5,subjectIndex:0,slot:0,
     guideAnchors:guide,anchors:guide,profile:false,mouthOpacity:1}]});
   assert.equal(held.frames[5][0].mouth,1);
+});
+
+test('a rapid turn recovers one compressed eye before the first measured face',async()=>{
+  const face=(left,right,nose)=>{
+    const guide={
+      leftEye:{x:left,y:31},rightEye:{x:right,y:31},nose:{x:nose,y:46},mouth:{x:nose-2,y:54}
+    };
+    return {anchors:guide,mesh:Array.from({length:478},()=>({...guide.nose,z:0}))};
+  };
+  const first=face(47,73,69), next=face(35,64,52), clear=face(31,63,48);
+  function scene(eye,compression,person) {
+    const image=frame(169,person ? [person] : []);
+    for (let y=18;y<44;y++) for (let x=eye-14;x<=eye+14;x++) {
+      const u=(x-eye)/compression,v=y-31;
+      const iris=110*Math.exp(-(u*u/17+v*v/12));
+      const lid=55*Math.exp(-((u+3)**2/40+(v+.2*u+3)**2/2));
+      const brow=34*Math.exp(-((u-2)**2/32+(v+8)**2/3));
+      const k=4*(y*width+x);
+      image.data.fill(169-iris-lid-brow,k,k+3);
+    }
+    return image;
+  }
+  const pixels=[frame(169),scene(70,.52),scene(47,1,first),scene(35,1,next),scene(31,1,clear)];
+  const input=timeline(pixels,{fitDetected:false});
+  const persons=[subject(first.anchors,{geometry:first,detected:false})];
+  const recovered=await createRenderer().render(input,persons);
+  assert.equal(recovered.frames[0].length,0,'the backward fit must stop at the previous frame');
+  const [eye]=recovered.frames[1];
+  assert.ok(eye,'verified foreshortened eye');
+  assert.deepEqual(eye.eyes,[1,0]);
+  assert.equal(eye.nose,0);
+  assert.equal(eye.mouth,0);
+  assert.ok(Math.hypot(eye.points.leftEye.x-70,eye.points.leftEye.y-31)<=4);
+  const blank=timeline([pixels[0],frame(169),...pixels.slice(2)],{fitDetected:false});
+  assert.equal((await createRenderer().render(blank,persons)).frames[1].length,0,'projected motion alone cannot paint an eye');
 });

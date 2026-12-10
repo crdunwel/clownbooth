@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const maxDuration = 15;
+  const maxDuration = 20;
   const samplesPerSecond = 12;
   const invalidVideo = () => new Error('This browser couldn’t read that video. Try an MP4 saved with H.264.');
 
@@ -119,7 +119,7 @@
         }
       }
       if (!(duration > 0)) throw invalidVideo();
-      if (duration > maxDuration + 0.000001) throw new Error('Choose a video that’s 15 seconds or shorter.');
+      if (duration > maxDuration + 0.000001) throw new Error('Choose a video that’s 20 seconds or shorter.');
       // Some WebKit decoders signal loadeddata before the first image can be
       // drawn. An explicit seek within the first millisecond makes it ready.
       await seek(first, Math.min(0.001, duration / 2), signal);
