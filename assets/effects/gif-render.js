@@ -134,12 +134,92 @@
         const group = matches.filter(m => Math.hypot(m.x-pivot.x,m.y-pivot.y) <= 2.5);
         if (group.length < 3 || !group.some(m => m.inner) || (best && group.length <= best.count)) continue;
         const x = group.reduce((n,m) => n+m.x,0)/group.length, y = group.reduce((n,m) => n+m.y,0)/group.length;
-        if (ex+x < 0 || ex+x >= w || ey+y < 0 || ey+y >= h) continue;
+        if (ex+x < -(reference.leftMargin || 0) || ex+x >= w+(reference.rightMargin || 0) ||
+            ey+y < 0 || ey+y >= h) continue;
         best = {x,y,count:group.length};
       }
     }
     if (!best) return null;
     return Object.fromEntries(features.map(k => [k,{x:last[k].x+best.x/sx, y:last[k].y+best.y/sy}]));
+  }
+
+  function refineEntryReading(reading, ref, fit, eye, image, w, h, sx, sy) {
+    if (reading.data || reading.inkEyes || reading.profile) return reading;
+    const anchors={...reading.anchors}, inkEyes=[null,null];
+    for (const [key,k] of [['leftEye',0],['rightEye',1]]) {
+      const matching=key===eye ? fit : followPartial({...ref,
+        leftEyeOpacity:+(key==='leftEye'),rightEyeOpacity:+(key==='rightEye')},fit,image,w,h,sx,sy);
+      if (!matching || Math.hypot(matching[key].x-fit[key].x,matching[key].y-fit[key].y)>.18*span(fit)) continue;
+      anchors[key]=matching[key];
+      inkEyes[k]=ref.inkEyes?.[k] || null;
+    }
+    return {...reading,anchors,inkEyes:inkEyes.some(Boolean) ? inkEyes : reading.inkEyes};
+  }
+
+  // Use the eye nearest the interior of the picture as a fixed appearance
+  // template. Several distinct eyelid and brow patches must agree
+  // on each earlier frame. The other three anchors only set scale and roll.
+  const entranceWindow = 12;
+  async function recoverEnteringEyes(source,cache,signal) {
+    const {frames,images,width:w,height:h}=cache, sx=w/source.width, sy=h/source.height;
+    let sliceStart=Date.now();
+    for (let i=1;i<frames.length;i++) {
+      if (Date.now()-sliceStart>18 && typeof setTimeout==='function') {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        sliceStart=Date.now();
+      }
+      signal.throwIfAborted();
+      for (const [slot,first] of frames[i].entries()) {
+        if (!first?.measured || frames[i-1][slot]?.visible || !nearEdge(first.anchors,source.width,source.height)) continue;
+        const centerX=(first.anchors.leftEye.x+first.anchors.rightEye.x)/2;
+        const right=source.width-centerX < centerX, sign=right ? 1 : -1;
+        const margin=p=>right ? source.width-1-p.x : p.x;
+        const eye=margin(first.anchors.leftEye)>margin(first.anchors.rightEye) ? 'leftEye' : 'rightEye';
+        const eyeIndex=eye==='leftEye' ? 0 : 1;
+        if (margin(first.anchors[eye])>2*span(first.anchors) || first[eye+'Opacity']===0) continue;
+        // The earliest sparse reading at an edge may sit on the cheek. Prefer
+        // a measured pupil from the next two observations of the same wearer.
+        let seed=first, at=i;
+        for (let j=i+1;j<=i+2 && j<frames.length;j++) {
+          const next=frames[j][slot];
+          if (!next?.visible || sceneChanged(images[j-1],images[j]) ||
+              !overlapsFace(frames[j-1][slot],next)) break;
+          if (next[eye+'Opacity'] && (next.inkEyes?.[eyeIndex] || next.data) &&
+              !(seed.inkEyes?.[eyeIndex] || seed.data)) { seed=next; at=j; }
+        }
+        if (span(seed.anchors)*sx<9) continue;
+        // A measured pupil can straddle the edge. Require the same real
+        // patches even there, and allow at most its measured half-width.
+        const rim=span(seed.anchors)*sx*Math.min(.16,seed.inkEyes?.[eyeIndex]?.rx || 0);
+        const ref={anchors:seed.anchors,gray:images[at],inkEyes:seed.inkEyes,leftEyeOpacity:+(eye==='leftEye'),
+          rightEyeOpacity:+(eye==='rightEye'),leftMargin:right ? 0 : rim,rightMargin:right ? rim : 0};
+        let last=seed.anchors, elapsed=0;
+        for (let j=at-1;j>=Math.max(0,i-entranceWindow);j--) {
+          elapsed+=cache.delays[j] || 100;
+          if (elapsed>850 || sceneChanged(images[j],images[j+1]) || (j<i && frames[j][slot]?.visible)) break;
+          const fit=followPartial(ref,last,images[j],w,h,sx,sy);
+          if (!fit || sign*(fit[eye].x-last[eye].x)<-2/sx) break;
+          if (j>=i) {
+            // A partial first detection may put the pupil on the cheek. Keep
+            // its other measured parts and correct each eye only when pixels
+            // verify the better landmark independently on this same frame.
+            if (j!==source.fitFrameIndex) {
+              frames[j][slot]=refineEntryReading(frames[j][slot],ref,fit,eye,images[j],w,h,sx,sy);
+            }
+          } else {
+            if (sign*(fit[eye].x-seed.anchors[eye].x)<1 ||
+                frames[j].some(other=>other?.visible && overlapsFace({anchors:fit},other))) break;
+            // A source slot can first appear after several empty frames.
+            // Keep the cached array dense for hit testing and correction pins.
+            while (frames[j].length<=slot) frames[j].push({anchors:fit,visible:false});
+            frames[j][slot]={anchors:fit,sparse:true,visible:true,partial:true,entranceFrame:at,profile:true,
+              profileSpan:span(seed.anchors),inkEyes:seed.inkEyes,leftEyeOpacity:ref.leftEyeOpacity,
+              rightEyeOpacity:ref.rightEyeOpacity,noseOpacity:0,mouthOpacity:0};
+          }
+          last=fit;
+        }
+      }
+    }
   }
 
   // Eye matches can carry the head past the edge, but cannot establish that
@@ -488,7 +568,7 @@
       const priorAppearance = references.map(ref => ref?.appearance);
       if (cut) references.fill(null);
       let tracks = cache.frames[index];
-      let predictions, search, redrawn, detailedInk;
+      let predictions, search, redrawn;
       if (!tracks) {
         const slots = Math.max(bases.length, previous.length);
         predictions = Array.from({length:slots}, (_,i) => {
@@ -556,6 +636,33 @@
         for (const {i,j} of pairs.sort((a,b) => a.cost-b.cost)) {
           if (!matches.has(i) && !used.has(j)) { matches.set(i,j); used.add(j); }
         }
+        // A thin ink outline can disappear in the detector thumbnail. A
+        // previous drawn face justifies checking nearby current pixels even
+        // if a crop change gave the new reading a different tracking slot.
+        const priorInk=previous.filter(track=>track.visible && track.inkLips);
+        if (priorInk.length && Math.max(canvas.width,canvas.height)>216 && window.ClownPhoto?.drawingFaces) {
+          const continuing=new Set();
+          for (const [slot,j] of matches) {
+            if (!cut && previous[slot]?.visible && previous[slot].inkLips) continuing.add(j);
+          }
+          const resolutions=candidates.map((face,j)=>{
+            if (face.inkLips || face.mesh || face.profile || face.mouthOpacity===0) return 0;
+            if (continuing.has(j)) return 320;
+            const nearby=priorInk.filter(old=>old.inkEyes?.[0] && old.inkEyes[1] && overlapsFace(old,face));
+            return nearby.length===1 ? 384 : 0;
+          });
+          // Prioritize the established sampling scale for a continuous fit.
+          // Even in a group there is at most one additional pixel read.
+          const detail=resolutions.includes(320) ? 320 : Math.max(0,...resolutions);
+          if (detail) {
+            const measured=window.ClownPhoto.drawingFaces(canvas,candidates,detail);
+            candidates=candidates.map((face,j)=>{
+              const ink=measured[j];
+              if (!resolutions[j] || !ink?.inkLips) return face;
+              return continuing.has(j) || (ink.inkEyes?.[0] && ink.inkEyes[1]) ? ink : face;
+            });
+          }
+        }
         tracks = predictions.map(({anchors, matched, support},i) => {
           const j = matches.get(i), old = previous[i];
           if (atFit && i < bases.length) {
@@ -586,14 +693,6 @@
           // last full mesh to the current pixels in that case.
           const preferPartial = boundary && ref.shape?.data && !candidate?.mesh && !candidate?.profile;
           if (candidate && !preferPartial) {
-            // Downsampling can break a thin painted outline for a frame.
-            // Remeasure the current pixels before switching to a generic lip.
-            if (!cut && old?.visible && old.inkLips && !candidate.inkLips && !candidate.mesh &&
-                !candidate.profile && candidate.mouthOpacity !== 0 && Math.max(canvas.width,canvas.height)>216 &&
-                window.ClownPhoto?.drawingFaces) {
-              detailedInk ||= window.ClownPhoto.drawingFaces(canvas,candidates,320);
-              if (detailedInk[j]?.inkLips) candidate=detailedInk[j];
-            }
             return {...packMesh(candidate, !cut && old?.visible ? old : null), visible:true, measured:true};
           }
           if (boundary) {
@@ -675,8 +774,62 @@
     return {bases, follow, cache};
   }
 
+  // A detector can introduce a wearer in a spare slot before settling on
+  // their registered slot. Resolve only pixel-verified continuous segments
+  // with one registered wearer and an empty destination in this frame.
+  function normalizeTrackedWearers(source,cache) {
+    const registered=cache.subjects.length;
+    if (!registered || !cache.frames.some(row=>row.some((t,i)=>i>=registered && t.visible))) return;
+    const moments=indexMoments(source,cache), owners=new Map();
+    for (const frame of moments) for (const person of frame.people) {
+      if (!person || person.slot>=registered) continue;
+      const owner=owners.get(person.segment);
+      owners.set(person.segment,owner===undefined || owner===person.slot ? person.slot : -1);
+    }
+    for (const [i,frame] of moments.entries()) {
+      const row=cache.frames[i];
+      for (const person of frame.people) {
+        if (!person || person.slot<registered) continue;
+        const owner=owners.get(person.segment);
+        if (owner==null || owner<0 || row[owner]?.visible) continue;
+        [row[owner],row[person.slot]]=[row[person.slot],row[owner]];
+      }
+    }
+    delete cache.moments;
+  }
+
+  // An isolated eye or mouth after a cut need not identify a person. Carry
+  // only a palette choice into such a close-up. Never copy the prior fit,
+  // intensity, visibility edits or identity. Full new faces use the usual
+  // arrival look unless a brief gap is bracketed by the same known wearer.
+  function soloLookSource(cache,index) {
+    if (cache.subjects.length<2) return;
+    if (!cache.soloLooks) {
+      const solo=cache.frames.map(row=>{
+        let slot=-1;
+        for (let i=0;i<row.length;i++) if (row[i]?.visible) {
+          if (slot>=0) return -2;
+          slot=i;
+        }
+        return slot;
+      });
+      let last;
+      cache.soloLooks=solo.map((slot,i)=>{
+        if (slot===-2) last=undefined;
+        if (slot<0) return;
+        if (slot<cache.subjects.length) { last=slot; return; }
+        const track=cache.frames[i][slot];
+        if (last!=null && (features.some(key=>track[key+'Opacity']===0) ||
+            solo[i+1]===last || solo[i+2]===last && solo[i+1]===slot)) return last;
+        last=undefined;
+      });
+    }
+    return cache.soloLooks[index];
+  }
+
   function facesAt(source, index) {
-    return frameFaces(trackingCache.get(source),index);
+    const cache=trackingCache.get(source);
+    return cache?.ready ? frameFaces(cache,index) : null;
   }
 
   function frameFaces(cache,index) {
@@ -689,7 +842,8 @@
       const face = shape.data ? unpackMesh(shape) : !shape.sparse && !poster?.inferred && poster;
       const mesh = face?.mesh && (shape === track && shape.data ? face.mesh : window.ClownMesh.warp(face,track.anchors));
       return [{anchors:track.anchors, ...featureVisibility(track), mesh:mesh || undefined,
-        swapped:face?.swapped, slot:i, subjectIndex:i < cache.subjects.length ? i : undefined}];
+        swapped:face?.swapped, lookSource:i>=cache.subjects.length ? soloLookSource(cache,index) : undefined,
+        slot:i, subjectIndex:i < cache.subjects.length ? i : undefined}];
     });
   }
 
@@ -770,7 +924,7 @@
     const hidden=pin.edit.hiddenFeatures;
     if (!hidden || !Object.keys(hidden).length) return hidden;
     const origin=pin.edit.guideAnchors;
-    const side=pin.edit.profile==null ? pin.person?.side ?? 0 :
+    const side=pin.person?.track.entranceFrame!=null || pin.edit.profile==null ? pin.person?.side ?? 0 :
       pin.edit.profile ? Math.sign((pin.edit.leftEyeOpacity||0)-(pin.edit.rightEyeOpacity||0)) : 0;
     const source={shape:anchorShape(origin),side};
     const view=target || {shape:anchorShape(anatomy),side:source.side};
@@ -901,6 +1055,15 @@
       }
       frames.push({time,people,cut,stamp:sceneStamp(gray,w,h)});
       time+=Math.max(1,cache.delays[i] || 100);
+    }
+    // Reverse matches point forward to the measured wearer that supplied
+    // their fixed template. Its segment is known once indexing has finished.
+    for (const frame of frames) for (const person of frame.people) {
+      if (person?.track.entranceFrame!=null) {
+        const seed=frames[person.track.entranceFrame].people[person.slot];
+        person.segment=seed.segment;
+        person.side=seed.side; // Crossing the image border does not turn the head.
+      }
     }
     cache.moments=frames;
     return frames;
@@ -1053,33 +1216,42 @@
     return frames;
   }
 
-  async function preparePlacements(source,motion,edits,signal) {
-    // On the first MP4 export its independent 24fps tracks may still be cold.
-    // Finish that pass once, then render against the same measurements. Normal
-    // GIF edits reuse tracks already built for the playing preview.
-    if (motion.cache.frames.length !== source.frameCount) {
+  async function prepareTracking(source,motion,signal,onTracking,through=source.frameCount-1) {
+    const cache=motion.cache;
+    if (cache.ready) return cache;
+    const stop=Math.min(source.frameCount-1,through+entranceWindow+2);
+    if (!cache.frames[stop]) {
       for await (const {canvas,index,delay} of source.frames(signal)) {
         signal.throwIfAborted();
         await motion.follow(canvas,index,signal,delay);
+        onTracking?.(index+1,source.frameCount);
+        if (index===stop) break;
       }
     }
     signal.throwIfAborted();
-    return planPlacements(source,motion.cache,edits,signal);
+    // An interrupted first preview can open the filmstrip before detection has
+    // finished. Keep that bounded look-ahead separate from future raw tracking.
+    if (cache.ready) return cache;
+    const complete=cache.frames.length===source.frameCount;
+    const result={...cache,frames:cache.frames.map(row=>row.slice())};
+    normalizeTrackedWearers(source,result);
+    await recoverEnteringEyes(source,result,signal);
+    delete result.moments;
+    result.ready=true;
+    // Never publish a partly normalized timeline if another upload or scrub
+    // interrupts this operation. Raw detector records stay reusable on retry.
+    if (complete) { cache.frames=result.frames; cache.ready=true; }
+    return complete ? cache : result;
+  }
+
+  async function preparePlacements(source,motion,edits,signal) {
+    const cache=await prepareTracking(source,motion,signal);
+    return planPlacements(source,cache,edits,signal);
   }
 
   async function trackedFacesAt(source,index,subjects,discoverFaces,signal) {
-    signal.throwIfAborted();
     const motion=tracker(source,subjects,discoverFaces);
-    if (!motion.cache.frames[index]) {
-      // A group needs continuous track identities even if opening the editor
-      // interrupted the initial animated preview before it reached this frame.
-      for await (const {canvas,index:at,delay} of source.frames(signal)) {
-        await motion.follow(canvas,at,signal,delay);
-        signal.throwIfAborted();
-        if (at===index) break;
-      }
-    }
-    return frameFaces(motion.cache,index) || [];
+    return frameFaces(await prepareTracking(source,motion,signal,null,index),index) || [];
   }
 
   async function previewEdits(source,index,edits,subjects,discoverFaces,signal) {
@@ -1090,7 +1262,7 @@
   }
 
   async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces,
-    discoverFaces = true, newFaceLook = faces[0], momentEdits = [], onFaceCount, signal}, movie = false) {
+    discoverFaces = true, newFaceLook = faces[0], momentEdits = [], onFaceCount, onTracking, signal}, movie = false) {
     signal.throwIfAborted();
     // GIF palettes are expensive on long clips. MP4 encodes full-color,
     // even-sized frames at the editor's working resolution.
@@ -1113,9 +1285,9 @@
     const bodySubjectIndex = body?.subject ? subjects.indexOf(body.subject) : -1;
     const styles = new Map(faces.map(face => [subjects.indexOf(face), {...face,sizes:scaleFeatures(face)}]));
     const discover = discoverFaces && Boolean(faces.length);
-    let motion = subjects.length ? tracker(source, subjects, discover) : null;
-    const corrections = motion && faces.length && momentEdits.length ? await preparePlacements(source,motion,momentEdits,signal) : null;
-    if (corrections) motion=tracker(source,subjects,discover);
+    const motion = subjects.length ? tracker(source, subjects, discover) : null;
+    if (motion && faces.length) await prepareTracking(source,motion,signal,onTracking);
+    const corrections = motion && faces.length && momentEdits.length ? await planPlacements(source,motion.cache,momentEdits,signal) : null;
     const placements = corrections || [];
     if (faces.length) placementCache.set(source,placements);
     let maxFaces = 0;
@@ -1126,7 +1298,7 @@
       paint.clearRect(0,0,w,h);
       paint.scale(w/source.width,h/source.height);
       paint.drawImage(canvas,0,0);
-      const tracks = motion ? await motion.follow(canvas, index, signal, delay) : [];
+      const tracks = motion?.cache.ready ? motion.cache.frames[index] : motion ? await motion.follow(canvas,index,signal,delay) : [];
       signal.throwIfAborted();
       if (followBody) {
         const pose = await followBody(canvas, index, signal, tracks[bodySubjectIndex]);
@@ -1157,8 +1329,10 @@
         const correction = overrides.get(i);
         const edit = correction?.edit;
         if (edit?.removed) continue;
-        const style = registered || (discover && i >= subjects.length &&
-          (edit ? {look:edit.look ?? newFaceLook?.look, intensity:edit.intensity ?? newFaceLook?.intensity} : newFaceLook));
+        const style = registered || (discover && i >= subjects.length && {
+          look:edit?.look ?? subjects[soloLookSource(motion.cache,index)]?.look ?? newFaceLook?.look,
+          intensity:edit?.intensity ?? newFaceLook?.intensity
+        });
         if (!track.visible || !style?.look || !(style.intensity > 0)) continue;
         const fit = edit || registered;
         const anatomy = correction?.anatomy || track.anchors;

@@ -46,6 +46,25 @@ function check(report) {
   }
 
   scene('Opening portrait',1,8,1,([face],label)=>visible(face,parts,label));
+  // Approximate pupil centers read from the unpainted source. The far eye,
+  // nose and lips are deliberately excluded from the backward eye fit.
+  const sliver = report.frames[17].faces.find(face => face.anchors.leftEye.x > width/2);
+  assert.ok(sliver?.inkEyes && sliver.opacity.leftEye >= .2 &&
+    sliver.anchors.leftEye.x > width-7 && sliver.anchors.leftEye.x < width+8,
+    'Frame 18 lost the measured eye straddling the right edge');
+  for (const part of ['rightEye','nose','mouth']) assert.equal(sliver.opacity[part],0,'Frame 18 added '+part);
+  const enteringEye = [[311,139],[305,139],[292,139],[286,139],[274,140],[262,139]];
+  for (const [offset,[x,y]] of enteringEye.entries()) {
+    const number = 19 + offset, label = 'Entering eye, frame '+number;
+    const faces = report.frames[number-1].faces;
+    assert.equal(faces.length, 2, label+' expected both people');
+    const right = faces.find(face => face.anchors.leftEye.x > width/2);
+    assert.ok(right, label+' missing the person entering from the right');
+    partial(right, ['leftEye'], label);
+    const eye = right.anchors.leftEye;
+    assert.ok(Math.hypot(eye.x-x,eye.y-y) <= 8, label+' missed the visible pupil');
+  }
+  console.log('PASS Backward-tracked eye (frames 18–24)');
   scene('Two people during the pan',26,29,2,(faces,label)=>{
     const [left,right] = [...faces].sort((a,b)=>a.anchors.nose.x-b.anchors.nose.x);
     assert.ok(left.anchors.nose.x < width/2 && right.anchors.nose.x > width/2 &&
@@ -59,8 +78,24 @@ function check(report) {
     assert.ok(right?.inkLips, 'Pan, frame '+number+' lost the visible lip contour');
     visible(right, ['mouth'], 'Pan, frame '+number);
   }
-  console.log('PASS Lip contour during the pan (frames 34–38)');
+  const crop = report.frames[38].faces[0];
+  assert.ok(crop?.inkLips && crop.inkEyes, 'The sudden crop on frame 39 lost the drawn mouth or pupils');
+  console.log('PASS Lip contour during the pan and crop (frames 34–39)');
   scene('Close-up of the eyes',74,102,1,([face],label)=>partial(face,['leftEye','rightEye'],label));
+  const byHorizontalPosition = (a,b)=>a.anchors.nose.x-b.anchors.nose.x;
+  const [woman,entrant]=[...report.frames[26].faces].sort(byHorizontalPosition);
+  assert.notEqual(woman.look,entrant.look,'The two registered looks should be distinct in this automatic export');
+  for (const frame of report.frames) {
+    const ordered=[...frame.faces].sort(byHorizontalPosition);
+    if (!ordered.length) continue;
+    if (frame.index<17 || ordered.length===2) {
+      assert.equal(ordered[0].look,woman.look,'First character changed look on frame '+(frame.index+1));
+    }
+    if (frame.index>=17) {
+      assert.equal(ordered.at(-1).look,entrant.look,'Entering character changed look on frame '+(frame.index+1));
+    }
+  }
+  console.log('PASS Each character keeps its look through the pan and cutaways');
   scene('Ticker cutaway',103,130,0);
   scene('Exposed mouth in rear view',131,185,1,([face],label)=>partial(face,['mouth'],label));
 }

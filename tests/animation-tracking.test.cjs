@@ -82,7 +82,7 @@ function createRenderer(drawingFaces) {
   return {
     get calls() { return calls; },
     facesAt:window.ClownGifRender.facesAt, placementsAt:window.ClownGifRender.placementsAt,
-    previewEdits:window.ClownGifRender.previewEdits,
+    trackedFacesAt:window.ClownGifRender.trackedFacesAt, previewEdits:window.ClownGifRender.previewEdits,
     async render(source, faces, options = {}, movie = false) {
       const counts = [], frames = [];
       const stream = window.ClownGifRender.renderFrames(source,{
@@ -438,7 +438,12 @@ test('a wrong first angle that gets a fresh slot still belongs to the same weare
   const inputs=[frame(20),frame(20,[alice]),...Array.from({length:4},()=>frame(20,[alice,entrant])),frame(180)];
   inputs[2].people=[alice,wrong];
   const source=timeline(inputs,{fitFrameIndex:3});
-  const faces=[subject(alice.anchors),subject(bob.anchors)];
+  const faces=[subject(alice.anchors,{look:'whiteface'}),subject(bob.anchors,{look:'auguste'})];
+  const colored=await engine.render(source,faces);
+  for (const index of [2,3,4]) {
+    assert.equal(colored.frames[index].find(f=>f.points.nose.x>50).look,'auguste');
+    assert.equal(engine.facesAt(source,index).find(p=>p.anchors.nose.x>50).subjectIndex,1);
+  }
   const pin={frameIndex:4,slot:1,subjectIndex:1,guideAnchors:bob.anchors,anchors:bob.anchors,removed:true};
   const hidden=await engine.render(source,faces,{momentEdits:[pin]});
   assert.deepEqual(hidden.frames.map(f=>f.length),[0,1,1,1,1,1,0]);
@@ -464,4 +469,118 @@ test('a sparse drawn face can recover a broken lip contour from current pixels w
   assert.deepEqual(mouthAt(result.frames[1],35),freshContour);
   assert.equal(mouthAt(result.frames[1],158),undefined);
   assert.equal(mouthAt(result.frames[2],35),undefined);
+});
+
+test('entry recovery follows only the inward eye across either crop edge and stops at a cut', async () => {
+  for (const fromRight of [true,false]) {
+    const engine=createRenderer(), key=fromRight ? 'leftEye' : 'rightEye';
+    const other=fromRight ? alice : bob;
+    const centers=[123,123,121,118,115,113,111,109];
+    const heads=centers.map(x=>({anchors:anchors(fromRight ? x : width-x,32,18),speckled:true}));
+    const inputs=heads.map((person,i)=>{
+      const image=frame(i===0 ? 220 : 20,[other,person]);
+      if (i<5) image.people=[other];
+      return image;
+    });
+    const source=timeline(inputs), subjects=[subject(other.anchors)];
+    const output=await engine.render(source,subjects);
+    assert.equal(output.frames[0].length,1,'a cut blocks a visually similar eye');
+    for (const i of [1,2,3,4]) {
+      const rows=output.frames[i];
+      assert.equal(rows.length,2,'recover the entering person on frame '+i);
+      const part=rows.find(f=>f.look==='new arrival');
+      assert.deepEqual(part.eyes,fromRight ? [1,0] : [0,1]);
+      assert.equal(part.nose,0);
+      assert.equal(part.mouth,0);
+      assert.equal(part.geometry?.mesh,undefined);
+      assert.ok(Math.hypot(part.points[key].x-heads[i].anchors[key].x,
+        part.points[key].y-heads[i].anchors[key].y)<1.3,'pupil stays on its own texture');
+      assert.equal(rows.find(f=>f.look==='poster look').mouth,1);
+    }
+    const calls=engine.calls, slot=engine.facesAt(source,5).find(person=>person.subjectIndex==null).slot;
+    const pin={frameIndex:5,slot,guideAnchors:heads[5].anchors,anchors:heads[5].anchors};
+    const hidden=await engine.render(source,subjects,{momentEdits:[{...pin,hiddenFeatures:{[key]:true}}]});
+    for (const i of [1,2,3,4]) assert.ok(hidden.frames[i].find(f=>f.look==='new arrival').hidden.includes(key));
+    const removed=await engine.render(source,subjects,{momentEdits:[{...pin,removed:true}]},true);
+    assert.ok(removed.frames.every(row=>row.length===1 && row[0].look==='poster look'));
+    assert.equal(calls,engine.calls,'render and edit replay share the original detection pass');
+    const restored=await engine.render(source,subjects);
+    assert.deepEqual(restored.frames,output.frames);
+  }
+});
+
+
+test('an unassigned partial close-up can keep a palette without inheriting the previous wearer’s fit',async () => {
+  const engine=createRenderer();
+  const unseen={anchors:anchors(62,33,23),speckled:true,noseOpacity:0,mouthOpacity:0};
+  const source=timeline([frame(20,[alice,bob]),frame(20,[bob]),frame(20,[bob]),frame(200,[unseen])]);
+  const faces=[subject(alice.anchors,{look:'whiteface'}),subject(bob.anchors,{look:'auguste',hiddenFeatures:{leftEye:true},adjustments:{nose:.75}})];
+  const styleAt=async (options={})=>(await engine.render(source,faces,options)).frames.at(-1)[0];
+  const close=await styleAt();
+  assert.equal(close.look,'auguste');
+  assert.equal(close.nose,0);
+  assert.equal(close.hidden.length,0);
+  assert.deepEqual(close.points,unseen.anchors);
+  const [record]=engine.facesAt(source,3);
+  assert.equal(record.subjectIndex,undefined);
+  assert.equal(record.lookSource,1);
+  const pin={frameIndex:3,slot:record.slot,guideAnchors:unseen.anchors,anchors:unseen.anchors,look:'pinned'};
+  assert.equal((await styleAt({momentEdits:[pin]})).look,'pinned');
+
+  const full={...unseen,noseOpacity:1,mouthOpacity:1};
+  const other=timeline([frame(20,[alice,bob]),frame(20,[bob]),frame(200,[full])]);
+  assert.equal((await engine.render(other,faces)).frames[2][0].look,'new arrival');
+});
+
+test('cold scrubbing finds a forthcoming eye with bounded look-ahead and can resume a canceled scan', async () => {
+  const engine=createRenderer(), controller=new AbortController();
+  const inputs=Array.from({length:32},(_,i)=>{
+    const person={anchors:anchors(125-Math.min(i,6)*2,32,18),speckled:true};
+    const image=frame(20,[alice,person]);
+    if (i<5) image.people=[alice];
+    return image;
+  });
+  const source=timeline(inputs), subjects=[subject(alice.anchors)];
+  const iterate=source.frames;
+  let reads=0;
+  source.frames=async function* (...args) {
+    for await (const frame of iterate(...args)) { reads++; yield frame; }
+  };
+  const early=await engine.trackedFacesAt(source,2,subjects,true,controller.signal);
+  assert.equal(early.length,2);
+  assert.equal(early[1].noseOpacity,0);
+  assert.ok(reads<inputs.length,'opening an early frame need not wait for the whole clip');
+  const callCount=engine.calls;
+  await assert.rejects(engine.render(source,subjects,{signal:controller.signal,onTracking(i) {
+    if (i===18) controller.abort();
+  }}),{name:'AbortError'});
+  const {frames}=await engine.render(source,subjects);
+  assert.equal(frames[2].length,2);
+  assert.deepEqual(frames[2].find(f=>f.look==='new arrival').eyes,[1,0]);
+  assert.ok(engine.calls-callCount<inputs.length,'resuming does not rerun previously measured frames');
+});
+
+test('a crop change uses only a current lip outline confirmed by two current pupils', async () => {
+  const priorLip=[[{x:-.4,y:0},{x:0,y:.1},{x:.4,y:0}]];
+  const currentLip=[[{x:-.5,y:0},{x:0,y:.15},{x:.5,y:0}]];
+  const pupil={rx:.2,ry:.16}, eyes=[pupil,pupil];
+  const before={...alice,inkLips:priorLip,inkEyes:eyes};
+  const zoom={...aliceMoving,anchors:anchors(34,20,18)};
+  const unrelated={...bob,anchors:anchors(158)};
+  for (const corroborated of [true,false]) {
+    const inputs=[frame(18,[before],224),frame(240,[zoom,unrelated],224),frame(18,[unrelated],224)];
+    const retries=[];
+    const engine=createRenderer((canvas,hints,resolution)=>{
+      if (resolution!==384) return hints;
+      retries.push(canvas);
+      // A plausible colored region on the unrelated wearer is deliberately
+      // returned as well. The previous shot supplies no reason to apply it.
+      return hints.map(f=>({...f,inkLips:currentLip,inkEyes:corroborated ? eyes : [pupil,null]}));
+    });
+    const result=await engine.render(timeline(inputs,{width:224}),[subject(alice.anchors)]);
+    assert.deepEqual(retries,[inputs[1]]);
+    assert.deepEqual(result.frames[1].find(f=>f.points.nose.x===34).inkLips,corroborated ? currentLip : undefined);
+    assert.equal(result.frames[1].find(f=>f.points.nose.x===158).inkLips,undefined);
+    assert.equal(result.frames[2].some(f=>f.inkLips),false);
+  }
 });

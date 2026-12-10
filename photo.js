@@ -331,7 +331,7 @@
       for (let i=0; i<255; i++) if ((count+=histogram[i]) >= gray.length*frac) return i;
       return 255;
     }
-    return {gray, width:canvas.width, height:canvas.height, scale, image, low:percentile(.05), high:percentile(.95)};
+    return {gray, width:canvas.width, height:canvas.height, scale, image, source, low:percentile(.05), high:percentile(.95)};
   }
 
   // A sufficiently enlarged illustrated eye may fill the model's entire face

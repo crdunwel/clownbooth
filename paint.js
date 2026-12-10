@@ -657,10 +657,11 @@
       layer.save();
       if (mesh) layer.clip(mesh.skin, 'evenodd');
       layer.save();
-      if (!profile && !inkLips) layer.globalAlpha *= measuredNose;
+      const drawnFeatures = inkLips || inkEyes?.some(Boolean);
+      if (!profile && !drawnFeatures) layer.globalAlpha *= measuredNose;
       // Avoid spreading a full-face wash into the background of a partial fit.
       const measuredSkin = mesh && !face.inferred;
-      if (noseOpacity && !profile && !inkLips && (measuredSkin || !(hidden.leftEye || hidden.rightEye))) {
+      if (noseOpacity && !profile && !drawnFeatures && (measuredSkin || !(hidden.leftEye || hidden.rightEye))) {
         const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
         wash(layer, localNose.x*0.55, localMouth.y*0.29, 0.97, Math.max(0.95, localMouth.y+0.50),
           [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);

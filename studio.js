@@ -327,8 +327,13 @@
     if (!current.animation || gifJob || movieJob || fitDialog.open || el('preview').getAttribute('aria-busy') === 'true') return;
     const job = { controller: new AbortController() };
     gifJob = job;
-    previewProgress.start(job.controller.signal, current.animation.kind === 'video' ? 'Preparing video preview' : 'Preparing your GIF',
-      current.animation.previewStarted);
+    const label = current.animation.kind === 'video' ? 'Preparing video preview' : 'Preparing your GIF';
+    const progress = previewProgress.render(job.controller.signal, label, percent => {
+      if (gifJob === job && job.percent !== percent) {
+        job.percent = percent;
+        updateGifControls();
+      }
+    }, current.animation.previewStarted);
     delete current.animation.previewStarted;
     // Sliders update the poster immediately. Encode when the user settles on a look.
     job.timer = setTimeout(async () => {
@@ -343,14 +348,7 @@
               refreshGroupControls();
             }
           },
-          onFrame(done, total) {
-            previewProgress.frame(job.controller.signal, done, total);
-            const percent = Math.floor(100 * done / total);
-            if (gifJob === job && job.percent !== percent) {
-              job.percent = percent;
-              updateGifControls();
-            }
-          },
+          ...progress,
         });
         if (gifJob !== job) return;
         job.blob = blob;
@@ -1296,7 +1294,7 @@
           : window.ClownMesh.sameFace({anchors:face.guideAnchors}, {anchors:edit.guideAnchors})));
       const original = at < 0 ? null : visible[at];
       const wearer = current.faces[edit.subjectIndex];
-      const face = {...original, ...edit, customLook:edit.look, look:wearer?.look || edit.look || current.faces[0].look,
+      const face = {...original, ...edit, customLook:edit.look, look:wearer?.look || edit.look || original?.look || current.faces[0].look,
         intensity:wearer?.intensity ?? edit.intensity ?? current.faces[0].intensity, manuallyPlaced:true};
       if (at < 0) visible.push(face);
       else visible[at] = face;
@@ -1424,6 +1422,8 @@
         face.hiddenFeatures = wearer.hiddenFeatures;
         face.anchors = window.ClownGifRender.fitPoints(wearer.guideAnchors,wearer.anchors,record.anchors,0);
       }
+      face.lookSource = record.lookSource;
+      if (!wearer && face.lookSource != null) face.look = current.faces[face.lookSource].look;
       face.subjectIndex = record.subjectIndex;
       face.slot = record.slot;
       return face;
@@ -1452,7 +1452,7 @@
         adjustments:fit.adjustments, baseSizes:fit.baseSizes, rotation:fit.rotation, added:fit.added,
         hiddenFeatures:fit.hiddenFeatures ?? wearer?.hiddenFeatures,
         replaceProfile:fit.replaceProfile, manuallyPlaced:true, customLook:fit.look,
-        look:wearer?.look || fit.look || current.faces[0].look,
+        look:wearer?.look || fit.look || raw?.look || current.faces[0].look,
         intensity:wearer?.intensity ?? fit.intensity ?? current.faces[0].intensity};
       if (pin) {
         Object.assign(face,featureVisibility(pin),{geometry:pin.geometry});
@@ -1590,7 +1590,7 @@
     if (!moment || moment.loading) return;
     const face = newFace || moment.face;
     face.customLook = el('moment-look').value;
-    face.look = face.customLook || current.faces[0].look;
+    face.look = face.customLook || current.faces[face.lookSource ?? 0].look;
     sizeFeature.querySelector('[value="cheeks"]').disabled = face.look === 'pierrot';
     markMomentDirty();
     queueFitDraw();
@@ -1917,17 +1917,17 @@
       updateGifControls();
       el('download-close').setAttribute('aria-label', 'Cancel video export');
       status.textContent = 'Preparing MP4…';
-      previewProgress.start(signal, 'Preparing your MP4');
+      const progress = previewProgress.render(signal, 'Preparing your MP4', percent => {
+        const text = 'Preparing MP4 · ' + percent + '%';
+        if (status.textContent !== text) status.textContent = text;
+      });
+      options.onTracking = progress.onTracking;
       await loadAnimationScript('mp4-export.js');
       signal.throwIfAborted();
       const blob = await window.ClownMp4.exportVideo({
         file:animation.file, duration:timeline.duration, frameCount:timeline.frameCount, signal,
         frames:window.ClownGifRender.renderFrames(timeline, options, true),
-        onFrame(done, total) {
-          previewProgress.frame(signal, done, total);
-          const text = 'Preparing MP4 · ' + Math.floor(100 * done / total) + '%';
-          if (status.textContent !== text) status.textContent = text;
-        },
+        onFrame:progress.onFrame,
       });
       if (signal.aborted || id !== loadId || !downloads.open) return;
       downloads.close();

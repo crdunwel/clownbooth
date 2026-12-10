@@ -11,8 +11,8 @@
       const r=data[4*i], g=data[4*i+1], b=data[4*i+2], red=r-g;
       if (red>Math.max(10,(g+25)*.23) && r-b>10 && g-b<red*.65+5 && r>34 && data[4*i+3]>220) pigment[i]=1;
     }
-    // Bridge narrow pen strokes, antialiased edges and foreground straws for
-    // measurement. Only the original pigment pixels can receive paint.
+    // Bridge narrow pen strokes, antialiased edges and straws for measurement;
+    // the paint contour separately checks the color of the original pixels.
     const labels = pigment.slice();
     const gap=Math.max(1,Math.min(4,Math.round(Math.min(w,h)*.018)));
     for (let y=0; y<h; y++) {
@@ -78,16 +78,82 @@
       const muzzle=uniform/mass>.43 && fill>.41 && seam/n>.35 && outline/(2*n)>.64 &&
         light/n>.5 && Math.max(left,right)>tone+33 && Math.abs(left-right)>40 &&
         at(cheekX,y-height*.68)>tone+24 && r<w-1 && l>0;
-      hits.push({x,y,width,height,tone,intoHead,muzzle,pixels:queue.slice(0,count).filter(i=>pigment[i] && gray[i]>tone*.60)});
+      hits.push({x,y,l,t,width,height,tone,intoHead,muzzle,pixels:queue.slice(0,count).filter(i=>pigment[i] && gray[i]>tone*.60)});
     }
     return hits;
+  }
+
+  // Detection needs strongly colored pixels. Once an outlined lip is verified,
+  // use its own pigment as the color reference to recover the quieter tones
+  // between those samples. Work only in a small crop and stop at ink or a straw.
+  let lipContext;
+  function lipSurface(hit, frame) {
+    const {width:stride, scale, source} = frame;
+    const coarse = new Set(hit.pixels);
+    let rg=0, rb=0;
+    const thumbnail=frame.image.data;
+    for (const k of coarse) {
+      const i=k*4;
+      rg+=thumbnail[i]-thumbnail[i+1]; rb+=thumbnail[i]-thumbnail[i+2];
+    }
+    rg/=coarse.size; rb/=coarse.size;
+    const factor=source ? Math.max(1, Math.min(1/scale, 2, 160/Math.max(hit.width,hit.height))) : 1;
+    const margin=Math.ceil(Math.min(hit.width,hit.height)*.25);
+    const x=Math.floor(Math.max(0,hit.l-margin)*factor), y=Math.floor(Math.max(0,hit.t-margin)*factor);
+    const w=Math.ceil(Math.min(stride,hit.l+hit.width+margin)*factor)-x;
+    const h=Math.ceil(Math.min(frame.height,hit.t+hit.height+margin)*factor)-y;
+    let data=frame.image.data, pitch=stride, offset=y*stride+x;
+    if (factor>1) {
+      lipContext ||= document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+      lipContext.canvas.width=w;
+      lipContext.canvas.height=h;
+      const fineScale=scale*factor;
+      lipContext.drawImage(source,x/fineScale,y/fineScale,w/fineScale,h/fineScale,0,0,w,h);
+      data=lipContext.getImageData(0,0,w,h).data; pitch=w; offset=0;
+    }
+
+    const state=new Uint8Array(w*h), queue=new Int32Array(w*h);
+    let count=0;
+    const minTone=hit.tone*.73, maxTone=hit.tone*1.48+4;
+    const rgTolerance=Math.max(21,rg*.65), rbTolerance=Math.max(23,rb*.7);
+    for (let v=0;v<h;v++) for (let u=0;u<w;u++) {
+      const k=v*w+u, i=4*(offset+v*pitch+u), r=data[i], g=data[i+1], b=data[i+2];
+      const tone=.299*r+.587*g+.114*b;
+      if (data[i+3]<221 || tone<minTone || tone>maxTone || r-g<2 || r-b<1 ||
+          Math.abs(r-g-rg)>rgTolerance || Math.abs(r-b-rb)>rbTolerance) continue;
+      const seed=Math.floor((y+v+.5)/factor)*stride+Math.floor((x+u+.5)/factor);
+      if (coarse.has(seed)) { state[k]=2; queue[count++]=k; }
+      else state[k]=1;
+    }
+    function visit(k) {
+      if (state[k]===1) { state[k]=2; queue[count++]=k; }
+    }
+    // Bound the distance from verified pigment even if a similarly colored
+    // hand or background meets the mouth at a broken outline.
+    const seeds=count;
+    let read=0;
+    for (let step=0;step<Math.ceil(margin*factor) && read<count;step++) {
+      const end=count;
+      for (;read<end;read++) {
+        const k=queue[read], u=k%w;
+        if (u) visit(k-1);
+        if (u+1<w) visit(k+1);
+        if (k>=w) visit(k-w);
+        if (k+w<state.length) visit(k+w);
+      }
+    }
+    // Keep a clean original contour when the native crop adds little coverage.
+    const originalArea=coarse.size*factor*factor;
+    if (count<originalArea*.85 || count-seeds<originalArea*.10) return {pixels:coarse,width:stride,scale,x:0,y:0};
+    return {pixels:queue.subarray(0,count),width:w,scale:scale*factor,x,y};
   }
 
   // Trace the actual pigment boundaries (including holes). Connected runs
   // of straight pixel edges need only their endpoints in the cached fit.
   function contours(hit, frame, anchors) {
-    const w=frame.width,stride=w+1;
-    const cells=new Set(hit.pixels), edges=new Map();
+    const surface=lipSurface(hit,frame);
+    const w=surface.width,stride=w+1;
+    const cells=new Set(surface.pixels), edges=new Map();
     function edge(a,b) {
       const ends=edges.get(a);
       if (ends) ends.push(b); else edges.set(a,[b]);
@@ -111,8 +177,8 @@
         if (!neighbors.length) edges.delete(corner);
         const step=next-corner;
         if (step!==lastStep) {
-          const x=(corner%stride)/frame.scale-anchors.mouth.x;
-          const y=Math.floor(corner/stride)/frame.scale-anchors.mouth.y;
+          const x=(surface.x+corner%stride)/surface.scale-anchors.mouth.x;
+          const y=(surface.y+Math.floor(corner/stride))/surface.scale-anchors.mouth.y;
           ring.push({x:(x*dx+y*dy)/length2,y:(y*dx-x*dy)/length2});
         }
         lastStep=step; corner=next;

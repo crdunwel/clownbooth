@@ -106,3 +106,18 @@ test('an outlined button, ear and stock-chart screen cannot establish a mouth', 
     assert.equal(fit(scene({kind,mirror}).frame,[]).length,0,kind);
   }
 });
+
+test('low-chroma flecks in a measured lip receive paint while the ink crease and straw stay bare', () => {
+  const sample=scene({kind:'portrait',turn:.2,lip:[106,68,63]});
+  for (const i of sample.pigment) {
+    const x=i%sample.frame.width, y=Math.floor(i/sample.frame.width);
+    if ((Math.floor(x/2)+2*Math.floor(y/2))%5===2) {
+      sample.frame.image.data.set([88,69,65],4*i);
+      sample.frame.gray[i]=74;
+    }
+  }
+  const p=sample.sourcePoint, hints=[{anchors:{leftEye:p(-17,-33),rightEye:p(20,-27),nose:p(4,-11),mouth:p(-3,3)}}];
+  const [face]=fit(sample.frame,hints);
+  assert.ok(face.inkLips);
+  checkPigment(face,sample);
+});

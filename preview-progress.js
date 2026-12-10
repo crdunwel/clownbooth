@@ -28,15 +28,27 @@
   }
 
   function phase(signal, label) {
-    if (active?.signal === signal) title.textContent = label;
+    if (active?.signal === signal && title.textContent !== label) title.textContent = label;
   }
 
-  function frame(signal, done, total) {
-    if (active?.signal !== signal || total < 1) return;
-    bar.max = total;
-    bar.value = done;
-    count.textContent = done + ' / ' + total;
+  function render(signal, label, onPercent, started) {
+    start(signal, label, started);
+    let trackingPass = false;
+    function update(done, total, tracking) {
+      if (active?.signal !== signal || total < 1) return;
+      phase(signal, tracking ? 'Tracking faces' : label);
+      // A cached fit goes straight to painting. A fresh fit visits each frame twice.
+      const visits = done + (trackingPass && !tracking ? total : 0);
+      bar.max = trackingPass ? total * 2 : total;
+      bar.value = visits;
+      count.textContent = done + ' / ' + total;
+      onPercent(Math.floor(100 * visits / bar.max));
+    }
+    return {
+      onTracking(done, total) { trackingPass = true; update(done, total, true); },
+      onFrame(done, total) { update(done, total, false); }
+    };
   }
 
-  window.ClownPreviewProgress = {start, phase, frame, finish};
+  window.ClownPreviewProgress = {start, phase, render, finish};
 })();
