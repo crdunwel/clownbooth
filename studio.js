@@ -313,7 +313,7 @@
         .filter(edit => current.modeOverride !== false || edit.subjectIndex === current.faces.indexOf(activeFace))
         .map(edit => ({...edit, frameIndex:timeline.fromPreviewFrame?.(edit.frameIndex) ?? edit.frameIndex})),
       discoverFaces:useFaces && current.modeOverride !== false,
-      newFaceLook:{look:activeFace.look, intensity:activeFace.intensity}, body, signal};
+      newFaceLook:{look:current.faces[0].look, intensity:current.faces[0].intensity}, body, signal};
   }
 
   function prepareGif() {
@@ -416,11 +416,12 @@
 
   function createFace(result, index, detected, baseSizes) {
     const looks = Object.keys(styles);
-    const firstLook = looks.indexOf(look);
+    const main = moment && current.faces[0];
+    const firstLook = looks.indexOf(main?.look ?? look);
     return {
       anchors:result.anchors, guideAnchors:result.anchors, rotation:0, adjustments:{},
       geometry:result.mesh || result.profile || result.inkLips || result.inkEyes ? result : window.ClownMesh.referenceFace(),
-      look:looks[(firstLook + index) % looks.length], intensity:el('amount').valueAsNumber,
+      look:looks[(firstLook + index) % looks.length], intensity:main?.intensity ?? el('amount').valueAsNumber,
       ...featureVisibility(result),
       baseSizes, detected, manuallyPlaced:false
     };
@@ -1197,8 +1198,8 @@
           : window.ClownMesh.sameFace({anchors:face.guideAnchors}, {anchors:edit.guideAnchors})));
       const original = at < 0 ? null : visible[at];
       const wearer = current.faces[edit.subjectIndex];
-      const face = {...original, ...edit, customLook:edit.look, look:wearer?.look || edit.look || activeFace.look,
-        intensity:wearer?.intensity ?? edit.intensity ?? activeFace.intensity, manuallyPlaced:true};
+      const face = {...original, ...edit, customLook:edit.look, look:wearer?.look || edit.look || current.faces[0].look,
+        intensity:wearer?.intensity ?? edit.intensity ?? current.faces[0].intensity, manuallyPlaced:true};
       if (at < 0) visible.push(face);
       else visible[at] = face;
     }
@@ -1337,8 +1338,8 @@
         anchors:pin ? pin.anchors : window.ClownGifRender.fitPoints(basis,fit.anchors,anatomy,0),
         adjustments:fit.adjustments, baseSizes:fit.baseSizes, rotation:fit.rotation, added:fit.added,
         replaceProfile:fit.replaceProfile, manuallyPlaced:true, customLook:fit.look,
-        look:wearer?.look || fit.look || activeFace.look,
-        intensity:wearer?.intensity ?? fit.intensity ?? activeFace.intensity};
+        look:wearer?.look || fit.look || current.faces[0].look,
+        intensity:wearer?.intensity ?? fit.intensity ?? current.faces[0].intensity};
       if (pin) {
         Object.assign(face,featureVisibility(pin),{geometry:pin.geometry});
         applied.add(pin.editId);
@@ -1461,7 +1462,7 @@
     if (!moment || moment.loading) return;
     const face = newFace || moment.face;
     face.customLook = el('moment-look').value;
-    face.look = face.customLook || activeFace.look;
+    face.look = face.customLook || current.faces[0].look;
     sizeFeature.querySelector('[value="cheeks"]').disabled = face.look === 'pierrot';
     markMomentDirty();
     queueFitDraw();
