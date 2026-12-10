@@ -1,6 +1,6 @@
 # Clown Booth
 
-Upload a portrait, choose a clown look, and drag either eye, the nose, or the mouth to fine-tune it. The booth fits a 478-point face mesh to the photo. Moving the four controls reshapes the surrounding paint. If a face cannot be measured, the booth uses the same four controls to fit a neutral mesh.
+Upload a portrait, choose a clown look, and drag either eye, the nose, or the mouth to fine-tune it. The booth fits a 478-point face mesh to the photo. Moving the four controls reshapes the surrounding paint. On a side profile, the booth paints the visible features. If the crop only shows one eye, it can fit that eye and nearby cheek while leaving the hidden features clear. If a face cannot be measured, the booth uses the same four controls to fit a neutral mesh.
 
 In group photos, each detected face starts with its own look. Tap a face to edit its style, fit, and intensity. Choose **Save image** on mobile or **Download image** on desktop for a framed PNG, a transparent PNG sticker, or a looping GIF. **Live booth** applies makeup through the camera and takes three photos for a strip using a wink or the shutter button. All photo and video processing runs on your device.
 

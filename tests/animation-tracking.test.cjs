@@ -57,8 +57,9 @@ function createRenderer() {
       referenceFace:() => ({inferred:true})
     },
     ClownPhoto:{async animationFaces(canvas) { calls++; return canvas.people; }},
-    ClownPaint:{draw(ctx, points, look, intensity, sizes) {
-      drawn.push({points,look,nose:sizes.noseOpacity,mouth:sizes.mouthOpacity});
+    ClownPaint:{draw(ctx, points, look, intensity, sizes, geometry) {
+      drawn.push({points,look,nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
+        eyes:[sizes.leftEyeOpacity,sizes.rightEyeOpacity],profile:sizes.profile,profileSpan:sizes.profileSpan,profileCheek:sizes.profileCheek,geometry});
     }}
   };
   // Tracking uses pixel reads from a canvas at the source's own dimensions.
@@ -123,4 +124,33 @@ test('a blank poster can acquire one face, lose it and later show a group',async
   const before = await engine.render(source,[]);
   assert.deepEqual(before.frames.map(f => f.length),[0,0,0,0]);
   assert.equal(engine.calls,calls);
+});
+
+
+test('a profile paints only supported features and restores both eyes when the wearer turns',async () => {
+  const engine = createRenderer();
+  const profile = {...alice,profile:true,leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:0,mouthOpacity:0,profileSpan:24,profileCheek:{x:37,y:36}};
+  const source = timeline([frame(20,[profile]),frame(20,[profile]),frame(20,[{...alice,mesh:[{x:30,y:24,z:0}]}])]);
+  const subjects = [subject(alice.anchors,profile)];
+  const {frames} = await engine.render(source,subjects);
+  assert.deepEqual(frames.map(f => f[0].eyes),[[0,1],[0,1],[1,1]]);
+  assert.deepEqual(frames.map(f => f[0].nose),[0,0,1]);
+  assert.deepEqual(frames.map(f => f[0].mouth),[0,0,1]);
+  assert.equal(frames[1][0].profileSpan,24);
+  assert.equal(frames[1][0].geometry.sparse,true);
+  assert.equal(frames[1][0].profileCheek.x,profile.profileCheek.x);
+  assert.equal(frames[1][0].profileCheek.y,profile.profileCheek.y);
+  assert.equal(frames[2][0].profile,false);
+  const calls = engine.calls;
+  assert.deepEqual((await engine.render(source,subjects)).frames,frames);
+  assert.equal(engine.calls,calls);
+});
+
+test('isolated sparse frontal readings keep the established visible eye',async () => {
+  const engine = createRenderer();
+  const profile = {...alice,profile:true,leftEyeOpacity:0,rightEyeOpacity:1,noseOpacity:0,mouthOpacity:0};
+  const frames = [profile,profile,alice,profile,alice,alice,alice].map(person => frame(20,[person]));
+  const source = timeline(frames);
+  const result = await engine.render(source,[subject(alice.anchors,profile)]);
+  assert.deepEqual(result.frames.map(f => f[0].eyes),[[0,1],[0,1],[0,1],[0,1],[0,1],[0,1],[1,1]]);
 });

@@ -56,6 +56,7 @@
   let draftAnchors = null;
   let draftRotation = 0;
   let draftBaseSizes = {};
+  let replaceProfile = false;
   let draftAdjustments = {};
   let fitFrame = 0;
   let placementTrigger = null;
@@ -115,12 +116,14 @@
         const selected = face === subject;
         const base = selected ? baseSizes : face.baseSizes;
         const edits = selected ? adjustments : face.adjustments;
-        const sizes = {noseOpacity:face.noseOpacity, mouthOpacity:face.mouthOpacity};
+        const newPlacement = canvas === fitPhoto && selected && replaceProfile;
+        const sizes = newPlacement ? {} : featureVisibility(face);
         for (const feature of [...featureNames, 'cheeks']) {
           sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
         }
         const points = selected ? anchors : turnAnchors(face.anchors, face.rotation);
-        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, face.geometry, current.source);
+        const geometry = newPlacement ? window.ClownMesh.referenceFace() : face.geometry;
+        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, geometry, current.source);
       }
     }
     ctx.restore();
@@ -359,14 +362,20 @@
     queueDraw();
   }
 
+  function featureVisibility(face) {
+    return {profile:face.profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek,
+      leftEyeOpacity:face.leftEyeOpacity, rightEyeOpacity:face.rightEyeOpacity,
+      noseOpacity:face.noseOpacity, mouthOpacity:face.mouthOpacity};
+  }
+
   function createFace(result, index, detected, baseSizes) {
     const looks = Object.keys(styles);
     const firstLook = looks.indexOf(look);
     return {
       anchors:result.anchors, guideAnchors:result.anchors, rotation:0, adjustments:{},
-      geometry:result.mesh ? result : window.ClownMesh.referenceFace(),
+      geometry:result.mesh || result.profile ? result : window.ClownMesh.referenceFace(),
       look:looks[(firstLook + index) % looks.length], intensity:el('amount').valueAsNumber,
-      noseOpacity:result.noseOpacity, mouthOpacity:result.mouthOpacity,
+      ...featureVisibility(result),
       baseSizes, detected, manuallyPlaced:false
     };
   }
@@ -437,7 +446,7 @@
       if (job.signal.aborted || current !== portrait) return;
       portrait.groupScanned = true;
       let changed = false;
-      for (const result of results) {
+      for (const result of window.ClownPhoto.profileFacesFromMesh(results, portrait.source.width, portrait.source.height)) {
         if (hasFaceFit() && portrait.faces.some(face =>
           window.ClownMesh.sameFace({anchors:face.guideAnchors}, result) || window.ClownMesh.sameFace(face, result))) continue;
         changed = true;
@@ -445,7 +454,7 @@
         if (!hasFaceFit()) {
           // Replace the unpainted estimate, keeping the user's chosen style.
           Object.assign(activeFace, {anchors:result.anchors, guideAnchors:result.anchors,
-            geometry:result, baseSizes:size, detected:true});
+            geometry:result, ...featureVisibility(result), baseSizes:size, detected:true});
           portrait.detected = true;
           if (portrait.animation) portrait.animation.fitDetected = true;
         } else {
@@ -539,7 +548,8 @@
     el('choose-next').textContent = mediaName + ' ready · Choose a look';
     el('drop-hint').hidden = !isSample;
     el('placement-tip').textContent = isSample ? 'Move or resize the paint.' :
-      (detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
+      (activeFace.profile ? 'Side profile found. You can adjust the visible paint.' :
+        detected ? 'Eyes, nose, and mouth found. You can fine-tune each point.' :
         'Place the four points to paint a face.');
     el('notice').textContent = '';
     el('save-notice').textContent = '';
@@ -887,6 +897,8 @@
       return;
     }
     const anchors = Object.fromEntries(featureNames.map((name, i) => [name, selectedPoints[i]]));
+    // Four newly marked features supersede any automatic profile occlusion.
+    replaceProfile = Boolean((newFace || activeFace).profile);
     draftBaseSizes = window.ClownPhoto.measureSizes(current.source, anchors);
     startRefining(anchors);
   }
@@ -978,7 +990,8 @@
     if (draftRotation > 180) draftRotation -= 360;
     if (draftRotation < -180) draftRotation += 360;
     const displayed = turnAnchors(draftAnchors, draftRotation);
-    handles.show(displayed, photo.width, photo.height, draftRotation === 0);
+    const subject = newFace || activeFace;
+    handles.show(displayed, photo.width, photo.height, draftRotation === 0, replaceProfile ? null : subject);
     chooseSizeFeature(sizeFeature.value);
     renderPortrait(fitPhoto, displayed, draftBaseSizes, draftAdjustments);
     el('rotation-value').textContent = (draftRotation < 0 ? '−' + -draftRotation : draftRotation) + '°';
@@ -1003,6 +1016,7 @@
   function startGuide(keyboard) {
     draftAnchors = null;
     draftRotation = 0;
+    replaceProfile = false;
     handles.hide();
     setFitMode('guide');
     el('fit-title').textContent = placementTrigger === el('add-face') ? 'Mark the new face' : 'Place the points';
@@ -1066,10 +1080,25 @@
     showCursor = true;
     drawFitMarks();
     el('pick-status').textContent = 'Finding the eyes, nose, and mouth…';
+    async function locate() {
+      const {source} = portrait;
+      const hit = await window.ClownMesh.detectAt(source, point, known, job.signal);
+      if (hit) {
+        const face = window.ClownPhoto.profileFromMesh(hit, source.width, source.height);
+        const knownProfiles = known.filter(f => f.profile && f.geometry?.mesh).map(f => f.geometry);
+        if (window.ClownPhoto.profileFacesFromMesh([...knownProfiles, face], source.width, source.height).includes(face)) return face;
+      }
+      if (window.ClownMesh.faceAtPoint(known, point)) return null;
+      // A turned head can have a recognizable eyelid even when the mesh misses it.
+      const candidates = await window.ClownPhoto.animationFaces(source, job.signal, {search:true});
+      return window.ClownMesh.faceAtPoint(candidates.filter(face =>
+        face.profile && !known.some(person => window.ClownMesh.sameFace(person, face))), point);
+    }
+
     let result, timer;
     try {
       result = await Promise.race([
-        window.ClownMesh.detectAt(portrait.source, point, known, job.signal),
+        locate(),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })
       ]);
     } catch {
@@ -1094,6 +1123,7 @@
     if (document.querySelector('dialog[open]')) return;
     stopGroupSearch();
     newFace = null;
+    replaceProfile = false;
     placementTrigger = trigger;
     // Establish the return target even in browsers that don't focus clicked buttons.
     placementTrigger.focus({ preventScroll: true });
@@ -1181,7 +1211,11 @@
       }
       newFace = null;
     }
-    if (!activeFace.detected) activeFace.guideAnchors = draftAnchors;
+    if (replaceProfile) {
+      Object.assign(activeFace, featureVisibility({}));
+      activeFace.geometry = window.ClownMesh.referenceFace();
+    }
+    if (!activeFace.detected || replaceProfile) activeFace.guideAnchors = draftAnchors;
     activeFace.anchors = draftAnchors;
     activeFace.rotation = draftRotation;
     activeFace.baseSizes = draftBaseSizes;
@@ -1214,6 +1248,7 @@
     cancelAnimationFrame(fitFrame);
     fitFrame = 0;
     draftAnchors = null;
+    replaceProfile = false;
     handles.hide();
     fitView.reset();
     fitPhoto.width = fitPhoto.height = 1;

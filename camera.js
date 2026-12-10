@@ -82,12 +82,13 @@
   function readyMessage(s) {
     if (s.phase !== 'ready') return;
     if (s.modelFailed) status('Tracking is unavailable. Start strip still takes three photos without makeup.');
+    else if (s.faces[0]?.profile) status('Press Space or choose Start strip.');
     else if (s.faces.length) status('Wink one eye, press Space, or choose Start strip. You can change looks between shots.');
     else if (!s.hasResult) status('Finding faces on your device. Shots taken before tracking starts will be unpainted.');
     else status('Face the camera for makeup, or choose Start strip to take three photos.');
   }
   function checkWink(s, face, now) {
-    if (s.phase !== 'ready' || !face) {
+    if (s.phase !== 'ready' || !face || face.profile) {
       s.armed = false;
       s.winkAt = 0;
       return;
@@ -130,7 +131,8 @@
       const frame = s.work;
       frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
       s.usedModel = true;
-      const faces = await window.ClownMesh.detect(frame, 'VIDEO', now);
+      const detections = await window.ClownMesh.detect(frame, 'VIDEO', now);
+      const faces = window.ClownPhoto.profileFacesFromMesh(detections, frame.width, frame.height);
       if (!active(s) || !s.live) return;
       // Keep the last analyzed frame with its own coordinates for a moving sitter.
       // The first inference can include a long model download, so skip stale results.

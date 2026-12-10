@@ -161,15 +161,18 @@
     lucky: { eye: luckyEye, cheek: luckyCheek }
   };
 
-  function cheeks(ctx, nose, mouth, style, turn, size, mesh) {
+  function cheeks(ctx, nose, mouth, style, turn, size, mesh, eyeVisibility) {
     const rose = [[0, 'rgba(211,39,55,.75)'], [.55, 'rgba(223,54,70,.45)'], [1, 'rgba(218,46,62,0)']];
     const ochre = [[0, 'rgba(209,91,31,.68)'], [.55, 'rgba(225,119,53,.45)'], [1, 'rgba(225,119,53,0)']];
     const golden = [[0, 'rgba(249,129,39,.76)'], [.55, 'rgba(247,145,38,.56)'], [1, 'rgba(255,154,52,0)']];
     for (const side of [-1, 1]) {
-      const cheek = mesh?.cheeks[side < 0 ? 0 : 1];
+      const index = side < 0 ? 0 : 1;
+      if (!eyeVisibility[index]) continue;
+      const cheek = mesh?.cheeks[index];
       const x = cheek?.x ?? (side * 0.5 + (nose.x + mouth.x) * 0.25) * 1.04 - 0.075 * turn;
       const y = cheek?.y ?? nose.y * 0.62 + mouth.y * 0.25;
       ctx.save();
+      ctx.globalAlpha *= eyeVisibility[index];
       if (cheek || turn || size !== 1) {
         ctx.translate(x, y);
         ctx.scale(size * (cheek?.width ?? sideWidth(side, turn)), size);
@@ -246,9 +249,9 @@
     }
   }
 
-  function paintEye(ctx, x, side, style, turn, size, eye) {
+  function paintEye(ctx, pos, side, style, turn, size, eye) {
     ctx.save();
-    ctx.translate(x, 0);
+    ctx.translate(pos.x, pos.y);
     if (eye) ctx.rotate(eye.angle);
     ctx.scale(side * (eye ? eye.width : sideWidth(side, turn)) * size, size);
     if (eye) ctx.translate(0, eye.lidOffset);
@@ -402,20 +405,21 @@
   }
   function bounded(value, low, high) { return Math.max(low, Math.min(high, value)); }
 
-  function geometry(face, anchors, toFace) {
-    const warped = face && window.ClownMesh?.warp(face, anchors);
+  function geometry(face, warped, toFace, anchors, eyeVisibility) {
     if (!warped) return null;
     const points = warped.map(toFace);
     const coords = indices => indices.map(i => points[i]);
     const skin = trace(new Path2D(), coords(faceOval));
-    const eyes = eyeContours.map(([top, bottom]) => {
+    const eyes = eyeContours.map(([top, bottom], i) => {
+      const index = face.swapped ? 1-i : i;
       const upper = coords(top), lower = coords(bottom);
-      trace(skin, ring(upper, lower));
+      if (eyeVisibility[index]) trace(skin, ring(upper, lower));
       const a = upper[0], b = upper[upper.length - 1];
       const dx = b.x - a.x, dy = b.y - a.y;
       const width = bounded(Math.hypot(dx, dy) / 0.435, 0.44, 1.46);
       const angle = Math.atan2(dx < 0 ? -dy : dy, Math.abs(dx));
-      const lidOffset = bounded(upper[4].y + 0.09, -0.11, 0.09);
+      const eyeY = toFace(index ? anchors.rightEye : anchors.leftEye).y;
+      const lidOffset = bounded(upper[4].y-eyeY + 0.09, -0.11, 0.09);
       return { upper, lower, width, angle, lidOffset };
     });
     const lip = lipContours.map(coords);
@@ -440,7 +444,9 @@
       height: bounded(projection(168,2), 0.75, 1)
     };
     if (face.swapped) { eyes.reverse(); cheeks.reverse(); }
-    return { skin, eyes, lip, cheeks, nose };
+    const near = eyeVisibility[0] >= eyeVisibility[1] ? 0 : 1;
+    const nearMeshSide = face.swapped ? 1-near : near;
+    return { skin, eyes, lip, cheeks, nose, points, nearMeshSide };
   }
 
   function paintLash(ctx, eye, style, size) {
@@ -528,17 +534,91 @@
     ctx.restore();
   }
 
+  // The face oval follows the outer jaw and temples. In profile the nose and
+  // lips project outside that oval. Clip these features to their own measured
+  // surfaces so the paint reaches the visible silhouette.
+  function paintProfileNose(ctx, mesh, nose, style, size, light) {
+    const ridge = [168,6,197,195,5,4,1,19,94,2];
+    const wing = mesh.nearMeshSide ? [326,327,294,278,279] : [97,98,64,48,49];
+    const patch = ridge.concat(wing).map(i => mesh.points[i]);
+    const side = mesh.points[wing[1]];
+    const center = {x:0.90*nose.x+0.10*side.x, y:0.90*nose.y+0.10*side.y};
+    ctx.save();
+    ctx.clip(trace(new Path2D(),patch));
+    paintNose(ctx,center,style,size,mesh.nose,light);
+    ctx.restore();
+  }
+
+  function paintProfileLips(ctx, mesh, style, size) {
+    const [top,bottom,upperSeam,lowerSeam] = mesh.lip;
+    const color = lipColors[style] || lipColors.classic;
+    const bud = style === 'pierrot' || style === 'harlequin' || style === 'moonbeam';
+    function nearArc(row) {
+      const half = mesh.nearMeshSide ? row.slice(4).reverse() : row.slice(0,7);
+      // Bud looks use just the foremost part of the lip.
+      return bud ? half.slice(3) : half;
+    }
+    for (const [outer,inner] of [[top,upperSeam],[bottom,lowerSeam]]) {
+      const seam = nearArc(inner);
+      // Vary the pigment thickness against the photographed inner edge so
+      // changes in lip size do not fill an open mouth.
+      const edge = nearArc(outer).map((p,i) => ({
+        x:seam[i].x+(p.x-seam[i].x)*size, y:seam[i].y+(p.y-seam[i].y)*size
+      }));
+      const shape = new Path2D();
+      shape.moveTo(edge[0].x,edge[0].y);
+      lipArc(shape,edge);
+      shape.lineTo(seam[seam.length-1].x,seam[seam.length-1].y);
+      lipArc(shape,seam.reverse());
+      shape.closePath();
+      pigment(ctx,shape,color);
+    }
+  }
+
+  // Transport a cheek measured in the original image through a point edit,
+  // paint rotation, or a short stretch of patch-tracked animation frames.
+  function profileCheekPosition(point, guide, edited) {
+    if (!point || !guide) return null;
+    const x = guide.rightEye.x-guide.leftEye.x, y = guide.rightEye.y-guide.leftEye.y;
+    const length2 = x*x+y*y;
+    if (length2 < 1) return null;
+    const dx = point.x-guide.leftEye.x, dy = point.y-guide.leftEye.y;
+    const u = (dx*x+dy*y)/length2, v = (dy*x-dx*y)/length2;
+    const ux = edited.rightEye.x-edited.leftEye.x, uy = edited.rightEye.y-edited.leftEye.y;
+    return {x:edited.leftEye.x+u*ux-v*uy, y:edited.leftEye.y+u*uy+v*ux};
+  }
+
   function draw(ctx, anchors, style = 'classic', intensity = 1, sizes = {}, face = null, source = null, overlayOnly = false) {
     if (!anchors || !Number.isFinite(intensity) || intensity <= 0) return;
     const { leftEye, rightEye, nose, mouth } = anchors;
     if (![leftEye, rightEye, nose, mouth].every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y))) return;
-    const dx = rightEye.x - leftEye.x;
-    const dy = rightEye.y - leftEye.y;
-    const distance = Math.hypot(dx, dy);
+    const profile = sizes?.profile ?? face?.profile ?? false;
+    const visibility = name => bounded(sizes?.[name+'Opacity'] ?? face?.[name+'Opacity'] ?? (profile ? 0 : 1), 0, 1);
+    const eyes = [visibility('leftEye'), visibility('rightEye')];
+    // A neutral frontal mesh would place its skin outline and eye sockets on
+    // the background of a profile. Only use geometry measured on this face.
+    const warped = face?.mesh && (!profile || !face.inferred) && window.ClownMesh?.warp(face, anchors);
+    let dx = rightEye.x-leftEye.x, dy = rightEye.y-leftEye.y;
+    let axisLength = Math.hypot(dx,dy);
+    const profileSpan = sizes?.profileSpan ?? face?.profileSpan;
+    const distance = profile && profileSpan > 0 ? profileSpan : axisLength;
     if (distance < 0.001) return;
+    if (profile && warped) {
+      // The eye centers nearly overlap edge-on. Use the visible lid for roll
+      // and the forehead-to-chin direction to tell up from down.
+      const index = eyes[0] > eyes[1] ? 0 : 1;
+      const lid = eyeContours[face.swapped ? 1-index : index][0];
+      const a = warped[lid[0]], b = warped[lid[lid.length-1]];
+      const lx = b.x-a.x, ly = b.y-a.y, length = Math.hypot(lx,ly);
+      if (length > 1) {
+        const sign = lx*(warped[152].y-warped[10].y) >= ly*(warped[152].x-warped[10].x) ? 1 : -1;
+        dx = sign*lx; dy = sign*ly; axisLength = length;
+      }
+    }
+    if (axisLength < 0.001) return;
     const center = { x: (leftEye.x + rightEye.x) / 2, y: (leftEye.y + rightEye.y) / 2 };
-    const cos = dx / distance;
-    const sin = dy / distance;
+    const cos = dx / axisLength, sin = dy / axisLength;
+    dx = distance*cos; dy = distance*sin;
     function toFace(point) {
       const x = point.x - center.x;
       const y = point.y - center.y;
@@ -548,39 +628,63 @@
     const localNose = toFace(nose);
     const localMouth = toFace(mouth);
     const turn = faceTurn(localNose, localMouth);
-    const mesh = geometry(face, anchors, toFace);
-    window.ClownMaterial.apply(ctx, anchors, (layer, light) => {
+    const mesh = geometry(face, warped, toFace, anchors, eyes);
+    let cheekGeometry = mesh;
+    if (profile && !mesh) {
+      const measured = profileCheekPosition(sizes?.profileCheek ?? face?.profileCheek, face?.anchors, anchors);
+      if (measured) {
+        const near = toFace(measured);
+        cheekGeometry = {cheeks:eyes[0] > eyes[1] ? [near, null] : [null, near]};
+      }
+    }
+    const paintArea = profile ? {...anchors, leftEye:{x:center.x-dx/2,y:center.y-dy/2},
+      rightEye:{x:center.x+dx/2,y:center.y+dy/2}} : anchors;
+    window.ClownMaterial.apply(ctx, paintArea, (layer, light) => {
       layer.save();
       layer.translate(center.x, center.y);
       layer.transform(dx, dy, -dy, dx, 0, 0);
       layer.globalAlpha *= Math.min(intensity, 1);
-      if (mesh) layer.clip(mesh.skin, 'evenodd');
-      const noseOpacity = bounded(sizes?.noseOpacity ?? 1, 0, 1);
-      // An eye-only detection cannot establish which lower-face pixels are skin.
       layer.save();
-      layer.globalAlpha *= noseOpacity;
-      const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
-      wash(layer, localNose.x * 0.55, localMouth.y * 0.29, 0.97, Math.max(0.95, localMouth.y + 0.50),
-        [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
-      if (style !== 'pierrot') cheeks(layer, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks), mesh);
+      if (mesh) layer.clip(mesh.skin, 'evenodd');
+      const noseOpacity = visibility('nose');
+      layer.save();
+      if (!profile) {
+        // Eye-only detections cannot establish where the lower face is exposed.
+        layer.globalAlpha *= noseOpacity;
+        const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
+        wash(layer, localNose.x*0.55, localMouth.y*0.29, 0.97, Math.max(0.95, localMouth.y+0.50),
+          [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
+      }
+      if (style !== 'pierrot' && (!profile || cheekGeometry)) {
+        cheeks(layer, localNose, localMouth, style, turn, sizeFactor(sizes?.cheeks), cheekGeometry, eyes);
+      }
       layer.restore();
       for (const [i,side] of [-1,1].entries()) {
+        if (!eyes[i]) continue;
         const size = sizeFactor(i ? sizes?.rightEye : sizes?.leftEye);
         const eye = mesh?.eyes[i];
-        paintEye(layer, side * 0.5, side, style, turn, size, eye);
+        const p = toFace(i ? rightEye : leftEye);
+        layer.save();
+        layer.globalAlpha *= eyes[i];
+        paintEye(layer, p, side, style, turn, size, eye);
         if (eye) paintLash(layer, eye, style, size);
+        layer.restore();
       }
-      const mouthOpacity = bounded(sizes?.mouthOpacity ?? 1, 0, 1);
+      layer.restore();
+      if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
+      const mouthOpacity = visibility('mouth');
       if (mouthOpacity > 0) {
         layer.save();
         layer.globalAlpha *= mouthOpacity;
-        if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
+        if (profile && mesh) paintProfileLips(layer, mesh, style, sizeFactor(sizes?.mouth));
+        else if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
         else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
         layer.restore();
       }
       if (noseOpacity > 0) {
         layer.globalAlpha *= noseOpacity;
-        paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light);
+        if (profile && mesh) paintProfileNose(layer, mesh, localNose, style, sizeFactor(sizes?.nose), light);
+        else paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light);
       }
       layer.restore();
     }, source, overlayOnly);

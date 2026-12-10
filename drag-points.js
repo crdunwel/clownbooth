@@ -15,6 +15,7 @@
 
   window.ClownDragPoints = function (marksElement, imageCanvas, onMove) {
     let points = {};
+    let initial = {};
     let width = 0;
     let height = 0;
     let keepEyeOrder = true;
@@ -22,15 +23,21 @@
     const buttons = new Map();
 
     function position(button, point) {
-      button.style.left = (100 * point.x / width) + '%';
-      button.style.top = (100 * point.y / height) + '%';
+      // Cropped profiles can legitimately have reference points outside the photo.
+      // Pin their handles to the border without moving the fit underneath.
+      button.style.left = clamp(100 * point.x / width, 0, 100) + '%';
+      button.style.top = clamp(100 * point.y / height, 0, 100) + '%';
     }
 
     function move(feature, x, y) {
       const gap = Math.min(1, width);
       const min = keepEyeOrder && feature === 'rightEye' ? Math.min(width, points.leftEye.x + gap) : 0;
       const max = keepEyeOrder && feature === 'leftEye' ? Math.max(0, points.rightEye.x - gap) : width;
-      const point = { x: clamp(x, min, max), y: clamp(y, 0, height) };
+      const start = initial[feature];
+      const point = {
+        x: clamp(x, start.x < 0 ? start.x : min, start.x > width ? start.x : max),
+        y: clamp(y, Math.min(0, start.y), Math.max(height, start.y))
+      };
       if (point.x === points[feature].x && point.y === points[feature].y) return;
       points[feature] = point;
       position(buttons.get(feature), point);
@@ -51,21 +58,26 @@
       marksElement.replaceChildren();
       buttons.clear();
       points = {};
+      initial = {};
     }
 
-    function show(anchors, imageWidth, imageHeight, lockEyeOrder = true) {
+    function show(anchors, imageWidth, imageHeight, lockEyeOrder = true, face = null) {
       hide();
       width = imageWidth;
       height = imageHeight;
       keepEyeOrder = lockEyeOrder;
+      initial = anchors;
       for (const [feature, label] of Object.entries(names)) {
         points[feature] = { ...anchors[feature] };
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'drag-point';
         button.dataset.feature = feature;
-        button.dataset.label = label;
-        button.setAttribute('aria-label', 'Move ' + label.toLowerCase());
+        const estimated = face?.profile && face[feature + 'Opacity'] === 0;
+        const description = estimated ? label + ' (estimated)' : label;
+        button.classList.toggle('estimated', Boolean(estimated));
+        button.dataset.label = description;
+        button.setAttribute('aria-label', 'Move ' + description.toLowerCase());
         button.setAttribute('aria-describedby', 'drag-instructions');
         position(button, points[feature]);
         buttons.set(feature, button);

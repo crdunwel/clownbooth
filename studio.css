@@ -290,6 +290,7 @@ dialog p { font-size: .96rem; margin: 14px 0; }
   box-shadow: 0 0 0 1px #292922bb, 0 1px 3px #29292299;
   background: #463f3745;
 }
+.refining .drag-point.estimated::before { border-style: dashed; background: transparent; }
 .refining .drag-point.selected::before { outline: 2px solid var(--red); outline-offset: 1px; background: var(--card); }
 .refining .drag-point:is(:hover, :focus-visible, .is-dragging) { z-index: 1; }
 .refining .drag-point:focus-visible { outline: none; }

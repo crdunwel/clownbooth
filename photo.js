@@ -446,6 +446,149 @@
     });
   }
 
+  // The face mesh includes the hidden side of a head. Use both depth separation
+  // and foreshortening so a small head roll cannot hide a visible eye.
+  function profileFromMesh(face, width, height) {
+    const m = face?.mesh;
+    if (!m || face.inferred || face.profile) return face;
+    const eyes = [[33,133],[263,362]].map(([a,b]) => ({
+      x:(m[a].x+m[b].x)/2, y:(m[a].y+m[b].y)/2, z:(m[a].z+m[b].z)/2,
+      width:Math.hypot(m[a].x-m[b].x, m[a].y-m[b].y)
+    }));
+    const [near,far] = eyes.sort((a,b)=>a.z-b.z);
+    const separation = Math.hypot(near.x-far.x,near.y-far.y);
+    const depth = far.z-near.z, span = Math.hypot(separation,depth);
+    if (depth < span*.73 || far.width > near.width*.61 || !(span > 3)) return face;
+    const {leftEye,rightEye,nose,mouth} = face.anchors;
+    const abs = (p,q) => Math.hypot(p.x-q.x,p.y-q.y);
+    const left = abs(near,leftEye) < abs(near,rightEye);
+    const inFrame = p => p.x >= 0 && p.x < width && p.y >= 0 && p.y < height;
+    return {...face, profile:true, profileSpan:span, leftEyeOpacity:Number(left), rightEyeOpacity:Number(!left),
+      noseOpacity:Number(inFrame(nose)), mouthOpacity:Number(inFrame(mouth))};
+  }
+
+  function profileFacesFromMesh(faces, width, height) {
+    const result = faces.map(face=>profileFromMesh(face,width,height));
+    const profiles = result.filter(face=>face.profile && face.mesh);
+    if (!profiles.length) return result;
+    return result.filter(face=>!profiles.some(parent=>{
+      if (face === parent) return false;
+      const {leftEye,rightEye,nose} = face.anchors;
+      const scale = parent.profileSpan;
+      if (Math.hypot(rightEye.x-leftEye.x,rightEye.y-leftEye.y) > scale*.62) return false;
+      // Tight group-scan tiles sometimes recognize the visible ear as a second
+      // face. Reject it only if its eyes AND nose lie in that same ear region.
+      const ear = parent.mesh[234].z < parent.mesh[454].z ? parent.mesh[234] : parent.mesh[454];
+      return [leftEye,rightEye,nose].every(p=>Math.hypot(p.x-ear.x,p.y-ear.y) < .64*scale);
+    }));
+  }
+
+  // BlazeFace can place both pupils across one visible eyelid on a full side
+  // view. Check the signed nose and mouth displacement, then localize the lid
+  // itself from surrounding skin brightness in the tilted coordinate system.
+  function sparseObservation(face, frame, mean, proposals, stillRetry = false) {
+    const {leftEye, rightEye, nose, mouth} = face.anchors;
+    const dx=rightEye.x-leftEye.x, dy=rightEye.y-leftEye.y;
+    const length=Math.hypot(dx,dy), size=length*frame.scale;
+    if (size<5) return null;
+    const center={x:(leftEye.x+rightEye.x)/2,y:(leftEye.y+rightEye.y)/2};
+    const along=p=>((p.x-center.x)*dx+(p.y-center.y)*dy)/(length*length);
+    const below=p=>((p.y-center.y)*dx-(p.x-center.x)*dy)/(length*length);
+    const position=(u,v)=>({x:center.x+u*dx-v*dy,y:center.y+u*dy+v*dx});
+    const read=(u,v,rx,ry)=>{
+      const p=position(u,v);
+      return mean(p.x*frame.scale,p.y*frame.scale,size*rx,size*ry);
+    };
+    const yaw=along(nose), turn=Math.sign(yaw);
+    // Retry a borderline yaw only on a large, high-confidence still proposal
+    // when the first pass found no face. Its eyelid still needs pixel support.
+    const reliableTurn=stillRetry && face.confidence>.93 && size>.16*Math.min(frame.width,frame.height) &&
+      Math.abs(yaw)>.37 && turn*along(mouth)>.32;
+    const sideways=(Math.abs(yaw)>.45 || reliableTurn) && turn*along(mouth)>.28 && below(mouth)>.68;
+    const wide=size>.15*Math.min(frame.width,frame.height);
+    if (sideways || wide) {
+      const columns=[];
+      for (let i=-10; i<=10; i++) {
+        const u=i*.075;
+        let high=0, best=0;
+        for (let j=-5; j<=5; j++) {
+          const v=j*.07, iris=read(u,v,.055,.045);
+          const skin=Math.min(read(u,v-.21,.085,.045),read(u,v+.24,.085,.055));
+          const signal=(skin-iris)/(35+skin)-.10*Math.abs(v);
+          if (signal>high) { high=signal; best=v; }
+        }
+        columns.push({u,v:best,signal:high});
+      }
+      const peak=Math.max(...columns.map(c=>c.signal));
+      // A close-up of plain skin or an ear has shading and ridges, but no
+      // dark eyelid bounded above and below by brighter skin.
+      if (peak<.115) return null;
+      // Two separated bands of lid contrast indicate a turned face with both
+      // eyes still visible. Keep ordinary paint and check them independently.
+      const peakIn=(a,b)=>Math.max(...columns.slice(a,b).map(c=>c.signal));
+      const valley=Math.min(...columns.slice(8,13).map(c=>c.signal));
+      const separateLids=Math.min(peakIn(1,7),peakIn(14,20)) > peak*.49 && valley<peak*.36;
+      if (sideways && (Math.abs(yaw)>.8 || !separateLids)) {
+        if (face.confidence<.84 || size<.068*Math.min(frame.width,frame.height)) return null;
+        const weights=columns.map(c=>Math.max(0,c.signal-peak*.46));
+        const sum=weights.reduce((a,b)=>a+b,0);
+        const u=columns.reduce((a,c,i)=>a+c.u*weights[i],0)/sum;
+        const v=columns.reduce((a,c,i)=>a+c.v*weights[i],0)/sum;
+        // The wing of the eyelid extends toward the temple. Move from the
+        // contrast centroid toward the nose to place the stamp over the eye.
+        const eye=position(u+turn*.095,v+.095);
+        const span=length*Math.max(1.22,Math.min(2.8,below(mouth)*.93));
+        const spread=columns.reduce((a,c,i)=>a+weights[i]*(c.u-u)**2,0);
+        const tilt=spread>0 ? Math.max(-.55,Math.min(.55,
+          columns.reduce((a,c,i)=>a+weights[i]*(c.u-u)*(c.v-v),0)/spread)) : 0;
+        const eyeWidth=Math.hypot(dx-tilt*dy,dy+tilt*dx);
+        const far={x:eye.x+turn*span*(dx-tilt*dy)/eyeWidth,y:eye.y+turn*span*(dy+tilt*dx)/eyeWidth};
+        const left=turn>0;
+        const anchors={leftEye:left?eye:far,rightEye:left?far:eye,nose,mouth};
+        const observation={anchors,profile:true,profileSpan:span,leftEyeOpacity:Number(left),rightEyeOpacity:Number(!left),
+          noseOpacity:0,mouthOpacity:0,inferred:true,detected:true,confidence:face.confidence};
+        // A smooth cheek next to the eye is usable even when the nose or lips
+        // have been cropped away. Compare local color and texture to that
+        // person's own under-eye skin, without assuming a particular tone.
+        const cheek=position(u-turn*.15*span/length,v+.72*span/length);
+        const sample=(p,r)=>{
+          const x=Math.round(p.x*frame.scale), y=Math.round(p.y*frame.scale);
+          if (x-r<0 || x+r>=frame.width || y-r<0 || y+r>=frame.height) return null;
+          const rgb=[0,0,0], data=frame.image.data;
+          for (let j=-1;j<=1;j++) for (let i=-1;i<=1;i++) {
+            const k=4*((y+j*r)*frame.width+x+i*r);
+            if (data[k+3]<240) return null;
+            for(let c=0;c<3;c++) rgb[c]+=data[k+c]/9;
+          }
+          return rgb;
+        };
+        const r=Math.max(1,Math.round(span*frame.scale*.12));
+        const ref=sample(position(u,v+.42*span/length),r), patch=sample(cheek,r);
+        if (ref && patch && Math.max(...ref.map((c,i)=>Math.abs(c-patch[i])))<26 &&
+            mean(cheek.x*frame.scale,cheek.y*frame.scale,r*1.6,r*1.6,true)<15) observation.profileCheek=cheek;
+        return observation;
+      }
+    }
+    if (!supportsSparseFace(face,frame,mean,proposals)) return null;
+    return {anchors:face.anchors,confidence:face.confidence,inferred:true,detected:true};
+  }
+
+  function sparseFaces(proposals, frame, stillRetry = false) {
+    const mean=brightnessReader(frame.image);
+    const hits=proposals.map(face=>sparseObservation(face,frame,mean,proposals,stillRetry)).filter(Boolean);
+    // Keep a secondary crop from painting a frontal face halfway down the
+    // same profile (often an ear, hair curl or glasses).
+    const profiles=hits.filter(face=>face.profile);
+    const near=face=>face.anchors[face.leftEyeOpacity?'leftEye':'rightEye'];
+    return [...profiles,...hits.filter(face=>!face.profile)].filter((face,i)=>!profiles.some((other,j)=>{
+      if (face===other || (face.profile && j>=i)) return false;
+      const eye=near(other), point=face.profile?near(face):face.anchors.nose;
+      if (face.profile) return Math.hypot(point.x-eye.x,point.y-eye.y)<.65*Math.max(face.profileSpan,other.profileSpan);
+      const turn=other.leftEyeOpacity?1:-1, u=(point.x-eye.x)*turn/other.profileSpan, v=(point.y-eye.y)/other.profileSpan;
+      return u>=-2.2 && u<=1.0 && v>=-.95 && v<=2;
+    }));
+  }
+
   async function animationFaces(canvas, signal, {search=false,rotation=0}={}) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width,canvas.height)<24) return [];
@@ -455,6 +598,7 @@
         : await window.ClownMesh.detect(canvas,'FRAME',undefined,signal);
     }
     catch { signal?.throwIfAborted(); }
+    dense=profileFacesFromMesh(dense,canvas.width,canvas.height);
     const frame=animationPixels(canvas), eyes=closeupEyes(frame);
     const faces=[...dense];
     const add=face=>{
@@ -468,13 +612,11 @@
         const detector=await loadDetector();
         const sparse=await detector?.detectMany?.(canvas,{search,edge,signal}) || [];
         signal?.throwIfAborted();
-        const mean=brightnessReader(frame.image);
-        for (const face of sparse) {
-          if (!supportsSparseFace(face,frame,mean,sparse)) continue;
+        for (const face of sparseFaces(sparse,frame)) {
           // A close-up can trigger a second tiny model face inside its pupil,
           // chin or foreground occluder. The paired eyes constrain its extent.
           if (eyes.some(large=>window.ClownMesh.faceAtPoint([large],face.anchors.nose))) continue;
-          add({anchors:face.anchors,confidence:face.confidence,inferred:true,detected:true});
+          add(face);
         }
       } catch { signal?.throwIfAborted(); }
     }
@@ -484,29 +626,48 @@
   async function fit(canvas, probe = false, signal) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width, canvas.height) >= 24) {
-      let timer;
+      let timer, faces=[];
       try {
-        // Let the first photo use basic placement if the model download stalls.
-        const faces = await Promise.race([
+        // The editor remains usable when the dense model download stalls.
+        const found = await Promise.race([
           window.ClownMesh.detect(canvas, probe ? 'FRAME' : 'IMAGE', undefined, signal),
           new Promise(resolve => { timer = setTimeout(() => resolve([]), probe ? 800 : 15000); }),
         ]);
-        if (faces.length) return { faces, anchors: faces[0].anchors, sizes: measureSizes(canvas, faces[0].anchors), estimated: true, detected: true };
+        faces=profileFacesFromMesh(found,canvas.width,canvas.height);
       } catch {
         signal?.throwIfAborted();
-        // A browser without the dense runtime can still use the four-point detector.
       } finally {
         clearTimeout(timer);
       }
       try {
-        const detector = probe ? window.ClownLandmarks : await loadDetector();
-        signal?.throwIfAborted();
-        const face = await detector?.detect(canvas);
-        signal?.throwIfAborted();
-        if (face) return { anchors: face.anchors, sizes: measureSizes(canvas, face.anchors), estimated: true, detected: true };
+        // Check the remaining space for profiles whenever a frontal mesh
+        // occupies only part of the shot, including vertical group portraits.
+        const roomForOthers=faces.some(({anchors:a}) =>
+          Math.hypot(a.rightEye.x-a.leftEye.x,a.rightEye.y-a.leftEye.y)<.34*Math.max(canvas.width,canvas.height));
+        if (!faces.length || (!probe && roomForOthers && faces.length<8)) {
+          const detector=probe ? window.ClownLandmarks : await loadDetector();
+          signal?.throwIfAborted();
+          const proposals=await detector?.detectMany?.(canvas,{search:true,signal}) || [];
+          signal?.throwIfAborted();
+          const pixels=animationPixels(canvas);
+          let fallback=sparseFaces(proposals,pixels);
+          if (!probe && !faces.length && !fallback.length && proposals.some(face=>face.confidence>.93)) {
+            fallback=sparseFaces(proposals,pixels,true);
+          }
+          const meshFaces=[...faces];
+          for (const candidate of fallback) {
+            if (meshFaces.length && !candidate.profile) continue;
+            if (nestedInMesh(candidate,meshFaces) || faces.some(face=>window.ClownMesh.sameFace(face,candidate))) continue;
+            faces.push(candidate);
+            if (faces.length>=8) break;
+          }
+        }
       } catch {
         signal?.throwIfAborted();
-        // The original contrast-based estimate also works without the detector.
+      }
+      if (faces.length) {
+        const anchors=faces[0].anchors;
+        return {faces,anchors,sizes:measureSizes(canvas,anchors),estimated:true,detected:true};
       }
     }
     return probe ? null : approximateFit(canvas);
@@ -560,5 +721,5 @@
     }
   }
 
-  window.ClownPhoto = { load, fit, animationFaces, fitAnimation, fitVideo:fitAnimation, measureSizes, template };
+  window.ClownPhoto = { load, fit, profileFromMesh, profileFacesFromMesh, animationFaces, fitAnimation, fitVideo:fitAnimation, measureSizes, template };
 })();

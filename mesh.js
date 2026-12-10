@@ -201,6 +201,19 @@
         await scan(tile, group ? 9 : 7);
       }
     }
+    if (faces.length === 1 && (mode === 'IMAGE' || group) && short >= 100 && eyeSpan(faces[0]) < 8) {
+      // Text or a fold can occasionally fit a face on one tiny tile. Verify
+      // that the mesh localizes again in a differently framed close crop.
+      const face = faces[0], a = face.anchors, side = 7*eyeSpan(face);
+      const left = (a.leftEye.x+a.rightEye.x-side)/2;
+      const top = (a.leftEye.y+a.mouth.y-side)/2;
+      const patch = document.createElement('canvas');
+      patch.width = patch.height = 160;
+      patch.getContext('2d').drawImage(source,left,top,side,side,0,0,160,160);
+      signal?.throwIfAborted();
+      const confirmed = readFaces(task.detect(patch),left,top,side,side);
+      if (!confirmed.some(other=>sameFace(face,other))) return [];
+    }
     return faces.sort((a, b) => eyeSpan(b) - eyeSpan(a));
   }
 
