@@ -37,7 +37,7 @@
 
   // Compare four small patches on consecutive composited frames. This also
   // follows a hand-placed face on drawings that the landmark model can't see.
-  function patchMotion(before, after, width, height, point, distance) {
+  function patchMotion(before, after, width, height, point, distance, expected = point) {
     const x = Math.round(point.x), y = Math.round(point.y), edge = 4;
     if (x < edge || y < edge || x >= width-edge || y >= height-edge) return null;
     const offsets = [];
@@ -49,6 +49,7 @@
       hi = Math.max(hi, before[k]);
     }
     if (hi-lo < 16) return null;
+    const ox = Math.round(expected.x)-x, oy = Math.round(expected.y)-y;
     let best = Infinity, mx = 0, my = 0;
     function consider(dx, dy) {
       if (x+dx < edge || x+dx >= width-edge || y+dy < edge || y+dy >= height-edge) return;
@@ -58,12 +59,12 @@
         sum += Math.abs(before[k] - after[k+shift]);
         if (sum >= best*offsets.length) return;
       }
-      const score = sum/offsets.length + (dx*dx + dy*dy)*0.012;
+      const score = sum/offsets.length + ((dx-ox)**2 + (dy-oy)**2)*0.012;
       if (score < best) { best=score; mx=dx; my=dy; }
     }
-    consider(0,0);
+    consider(ox,oy);
     if (best > 0) {
-      for (let dy=-distance; dy<=distance; dy++) for (let dx=-distance; dx<=distance; dx++) consider(dx,dy);
+      for (let dy=-distance; dy<=distance; dy++) for (let dx=-distance; dx<=distance; dx++) consider(ox+dx,oy+dy);
     }
     if (best > 24) return null;
     const shift = my*width + mx;
@@ -72,7 +73,7 @@
       min = Math.min(min, after[k+shift]);
       max = Math.max(max, after[k+shift]);
     }
-    return max-min >= (hi-lo)*.4 ? {x:mx,y:my} : null;
+    return max-min >= (hi-lo)*.4 ? {x:mx,y:my,error:best,contrast:hi-lo} : null;
   }
 
   function predict(anchors, before, after, width, height, sx, sy) {
@@ -86,7 +87,54 @@
     if (group.length < 2) return {anchors, matched:false};
     const dx=group.reduce((sum,d) => sum+d.x,0)/group.length/sx;
     const dy=group.reduce((sum,d) => sum+d.y,0)/group.length/sy;
-    return {anchors:Object.fromEntries(features.map(k => [k,{x:anchors[k].x+dx,y:anchors[k].y+dy}])), matched:true};
+    return {anchors:Object.fromEntries(features.map(k => [k,{x:anchors[k].x+dx,y:anchors[k].y+dy}])), matched:true, support:group.length};
+  }
+
+  function nearEdge(anchors, width, height) {
+    const margin = span(anchors) * 0.75;
+    return features.some(name => {
+      const p = anchors[name];
+      return Math.min(p.x, p.y, width-p.x, height-p.y) < margin;
+    });
+  }
+
+  // Match eye corners, brow, and upper cheek against a previously established
+  // face. The current frame must still contain several pieces of the same eye
+  // region. Successive guesses never become the appearance template.
+  function followPartial(reference, last, gray, w, h, sx, sy) {
+    const dx = reference.anchors.rightEye.x-reference.anchors.leftEye.x;
+    const dy = reference.anchors.rightEye.y-reference.anchors.leftEye.y;
+    const nose = reference.anchors.nose, left = reference.anchors.leftEye;
+    const down = Math.sign(dx*(nose.y-left.y)-dy*(nose.x-left.x)) || 1;
+    const radius = Math.min(18, Math.max(5, Math.round(span(last)*sx*.55)));
+    let best = null;
+    for (const [eye, side] of [['leftEye',-1],['rightEye',1]]) {
+      const origin = reference.anchors[eye], predicted = last[eye];
+      const ex = predicted.x*sx, ey = predicted.y*sy;
+      if (ex < -radius || ex > w+radius || ey < -radius || ey > h+radius) continue;
+      const matches = [];
+      for (const [along, below] of [[0,0],[-.23,0],[.25,0],[0,-.32],[-.23,-.45],
+        [.32,-.42],[.48,-.12],[-.25,.27],[.23,.32],[0,.48]]) {
+        const rx = (along*side*dx-below*down*dy)*sx, ry = (along*side*dy+below*down*dx)*sy;
+        const start = {x:origin.x*sx+rx, y:origin.y*sy+ry};
+        // Overlapping samples on very small faces are not independent evidence.
+        if (matches.some(m => Math.hypot(start.x-m.start.x, start.y-m.start.y) < 3.5)) continue;
+        const end = {x:ex+rx, y:ey+ry};
+        const patch = patchMotion(reference.gray, gray, w, h, start, radius, end);
+        if (!patch || patch.error > Math.min(17, 4+patch.contrast*.17)) continue;
+        matches.push({x:patch.x-(predicted.x-origin.x)*sx,
+          y:patch.y-(predicted.y-origin.y)*sy, start, inner:Math.hypot(along,below)<.35});
+      }
+      for (const pivot of matches) {
+        const group = matches.filter(m => Math.hypot(m.x-pivot.x,m.y-pivot.y) <= 2.5);
+        if (group.length < 3 || !group.some(m => m.inner) || (best && group.length <= best.count)) continue;
+        const x = group.reduce((n,m) => n+m.x,0)/group.length, y = group.reduce((n,m) => n+m.y,0)/group.length;
+        if (ex+x < 0 || ex+x >= w || ey+y < 0 || ey+y >= h) continue;
+        best = {x,y,count:group.length};
+      }
+    }
+    if (!best) return null;
+    return Object.fromEntries(features.map(k => [k,{x:last[k].x+best.x/sx, y:last[k].y+best.y/sy}]));
   }
 
   function grayscale(canvas, small) {
@@ -250,6 +298,8 @@
     let useModel = searchForFace || meshFaces.some(Boolean);
     let last = bases;
     let visible = faces.map(() => false);
+    const references = faces.map(() => null);
+    const gaps = faces.map(() => 0);
     let prevGray;
     const ratio = Math.min(1, 224/Math.max(source.width,source.height));
     const w = Math.max(1, Math.round(source.width*ratio)), h = Math.max(1, Math.round(source.height*ratio));
@@ -290,13 +340,33 @@
         for (const {i,j} of pairs.sort((a,b) => a.cost-b.cost)) {
           if (!matches.has(i) && !used.has(j)) { matches.set(i,candidates[j]); used.add(j); }
         }
-        tracks = predictions.map(({anchors,matched},i) => {
+        tracks = predictions.map(({anchors,matched,support},i) => {
           if (matches.has(i)) return {...packMesh(matches.get(i)), visible:true};
+          const previous = last[i];
+          if (references[i] && (nearEdge(previous, source.width, source.height) || nearEdge(anchors, source.width, source.height))) {
+            const sx = w/source.width, sy = h/source.height;
+            // A small complete face can have three independent landmark matches
+            // while the area around a single eye is too small to track separately.
+            const smallFullFit = support >= 3 && span(anchors)*sx < 18 && features.every(k => {
+              const x = anchors[k].x*sx, y = anchors[k].y*sy;
+              return Math.min(x, y, w-x, h-y) >= 4;
+            });
+            const estimate = smallFullFit ? anchors : gaps[i] < 3 && followPartial(references[i], previous, gray, w, h, sx, sy);
+            const overlaps = estimate && [...matches.values()].some(face => window.ClownMesh.sameFace({anchors:estimate}, face));
+            const show = Boolean(estimate && !overlaps);
+            return {anchors:show ? estimate : previous, visible:show, partial:true, shape:references[i].shape};
+          }
           const holdManual = !searchForFace && index >= referenceIndex && (!useModel || !meshFaces[i]);
           return {anchors, visible:matched || holdManual};
         });
       }
       cache.frames[index] = tracks;
+      tracks.forEach((track,i) => {
+        if (track.visible && !track.partial && (track.data || index === referenceIndex || !meshFaces[i])) {
+          references[i] = {gray, anchors:track.anchors, shape:track.data ? track : null};
+        }
+        gaps[i] = track.visible ? 0 : gaps[i]+1;
+      });
       last = tracks.map(t => t.anchors);
       visible = tracks.map(t => t.visible);
       prevGray = gray;
@@ -353,7 +423,7 @@
         if (!track.visible || face.intensity <= 0) continue;
         const anchors = fitPoints(motion.bases[face.trackIndex],face.anchors,track.anchors,face.rotation);
         window.ClownPaint.draw(paint,anchors,face.look,face.intensity/100,face.sizes,
-          unpackMesh(track,face.geometry),canvas);
+          unpackMesh(track.shape || track,face.geometry),canvas);
       }
       output.fillRect(x,y,w,h);
       output.drawImage(paint.canvas,x,y,w,h);
