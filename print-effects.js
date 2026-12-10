@@ -357,37 +357,50 @@
     try {
       worker = new Worker(program);
       return await new Promise((resolve, reject) => {
-        const abort = () => reject(new DOMException('Closed', 'AbortError'));
-        signal.addEventListener('abort', abort, {once: true});
-        let completed = 0;
-        async function sendFrame() {
+        let completed = 0, busy = false, closed = false, pending;
+        const abort = () => fail(new DOMException('Closed','AbortError'));
+        signal.addEventListener('abort',abort,{once:true});
+        function fail(error) {
+          closed = true;
+          signal.removeEventListener('abort',abort);
+          reject(error);
+        }
+        // Quantize one frame in the worker while the main thread tracks the
+        // next. Only one upcoming pixel buffer can be waiting for the worker.
+        async function prepare(index) {
           try {
-            const {canvas, delay} = await next(completed);
+            const {canvas,delay} = await next(index);
+            if (closed) return;
             signal.throwIfAborted();
-            const {width, height} = canvas;
-            const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
-            worker.postMessage({pixels, width, height, delay, repeat, localPalette,
-              last:completed + 1 === frameCount}, [pixels.buffer]);
+            const {width,height} = canvas;
+            const pixels = canvas.getContext('2d').getImageData(0,0,width,height).data;
+            pending = {pixels,width,height,delay,repeat,localPalette,last:index+1 === frameCount};
+            sendReady();
           } catch (error) { fail(error); }
         }
-        function fail(error) {
-          signal.removeEventListener('abort', abort);
-          reject(error);
+        function sendReady() {
+          if (busy || !pending || closed) return;
+          busy = true;
+          worker.postMessage(pending,[pending.pixels.buffer]);
+          pending = null;
+          if (completed+1 < frameCount) prepare(completed+1);
         }
         worker.onerror = () => fail(Error('Could not run GIF encoder'));
         worker.onmessage = ({data}) => {
-          if (signal.aborted) return;
+          if (closed) return;
           if (data.error) { fail(Error(data.error)); return; }
+          busy = false;
           completed++;
-          onFrame?.(completed, frameCount);
+          onFrame?.(completed,frameCount);
           if (data.bytes) {
-            signal.removeEventListener('abort', abort);
-            resolve(new Blob([data.bytes], {type: 'image/gif'}));
+            closed = true;
+            signal.removeEventListener('abort',abort);
+            resolve(new Blob([data.bytes],{type:'image/gif'}));
           } else {
-            sendFrame();
+            sendReady();
           }
         };
-        sendFrame();
+        prepare(0);
       });
     } finally {
       worker?.terminate();

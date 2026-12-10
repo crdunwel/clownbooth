@@ -36,6 +36,7 @@
   }
   let current = null;
   let activeFace = null;
+  let moment = null;
   let newFace = null; // Committed only when the placement dialog is confirmed.
   let printImageRect = null;
   const targets = el('face-targets');
@@ -43,6 +44,8 @@
   let after = true;
   let loadId = 0;
   let opening;
+  let openingStarted;
+  const previewProgress = window.ClownPreviewProgress;
   let paintFrame = 0;
   const gifPreview = el('gif-preview');
   const gifPlay = el('gif-play');
@@ -100,20 +103,28 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.save();
     ctx.scale(canvas.width / photo.width, canvas.height / photo.height);
-    ctx.drawImage(current.source, 0, 0, photo.width, photo.height);
-    if (showBody && current.bodyReference === current.source) {
+    const scene = canvas === fitPhoto ? moment : null;
+    const source = scene?.source || current.source;
+    ctx.drawImage(source, 0, 0, photo.width, photo.height);
+    if (showBody && current.bodyReference === source) {
       const wearer = bodyWearer();
       window.ClownBodyArt.draw(ctx, current.bodyPose, wearer.look, wearer.intensity / 100);
     }
     const pending = canvas === fitPhoto ? newFace : null;
-    if (anchors || pending) {
+    const posterEdits = canvas === photo && after && current.useFacePaint && current.momentEdits?.filter(edit =>
+      edit.frameIndex === (current.animation.fitFrameIndex || 0) &&
+      (current.modeOverride !== false || edit.subjectIndex === current.faces.indexOf(activeFace)));
+    if (anchors || pending || scene || posterEdits?.length) {
       // Keep the already-painted people visible while the new face is being marked.
-      const subject = pending || activeFace;
-      const faces = pending && !hasFaceFit() ? [] : [...facesInView()];
+      const subject = pending || scene?.face || activeFace;
+      const faces = scene ? scene.faces.filter(face => face.detected || face.manuallyPlaced) :
+        posterEdits?.length ? mergeMomentEdits(facesInView().map(face =>
+          ({...face,subjectIndex:current.faces.indexOf(face)})),posterEdits) :
+        pending && !hasFaceFit() ? [] : [...facesInView()];
       if (pending && anchors) faces.push(pending);
       for (let i = faces.length - 1; i >= 0; i--) {
         const face = faces[i];
-        const selected = face === subject;
+        const selected = Boolean(anchors) && face === subject;
         const base = selected ? baseSizes : face.baseSizes;
         const edits = selected ? adjustments : face.adjustments;
         const newPlacement = canvas === fitPhoto && selected && replaceProfile;
@@ -122,8 +133,9 @@
           sizes[feature] = (base[feature] ?? 1) * (edits[feature] ?? 1) * (edits.all ?? 1);
         }
         const points = selected ? anchors : turnAnchors(face.anchors, face.rotation);
+        if (!newPlacement && face.geometry?.inkLips) sizes.mouth = (edits.mouth ?? 1) * (edits.all ?? 1);
         const geometry = newPlacement ? window.ClownMesh.referenceFace() : face.geometry;
-        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, geometry, current.source);
+        window.ClownPaint.draw(ctx, points, face.look, face.intensity / 100, sizes, geometry, source);
       }
     }
     ctx.restore();
@@ -214,6 +226,16 @@
     print.removeAttribute('aria-hidden');
   }
 
+  function suspendPreview() {
+    if (!gifJob?.blob) clearGifJob();
+    // The upload may already be ready while its first preview is waiting
+    // for a paint frame. Editing or exporting ends that continuous wait.
+    if (current.animation.previewStarted !== undefined) {
+      delete current.animation.previewStarted;
+      previewProgress.finish(opening.signal);
+    }
+  }
+
   function updateGifControls() {
     const exportsGif = Boolean(current?.animation);
     const isVideo = current?.animation?.kind === 'video';
@@ -278,6 +300,9 @@
     const useFaces = after && current.useFacePaint;
     return {frame:snapshot(print), photoRect:{...printImageRect}, faces:useFaces ? [...facesInView()] : [],
       subjects:useFaces ? [...current.faces] : body?.subjects,
+      momentEdits:!useFaces ? [] : (current.momentEdits || [])
+        .filter(edit => current.modeOverride !== false || edit.subjectIndex === current.faces.indexOf(activeFace))
+        .map(edit => ({...edit, frameIndex:timeline.fromPreviewFrame?.(edit.frameIndex) ?? edit.frameIndex})),
       discoverFaces:useFaces && current.modeOverride !== false,
       newFaceLook:{look:activeFace.look, intensity:activeFace.intensity}, body, signal};
   }
@@ -286,6 +311,9 @@
     if (!current.animation || gifJob || movieJob || fitDialog.open || el('preview').getAttribute('aria-busy') === 'true') return;
     const job = { controller: new AbortController() };
     gifJob = job;
+    previewProgress.start(job.controller.signal, current.animation.kind === 'video' ? 'Preparing video preview' : 'Preparing your GIF',
+      current.animation.previewStarted);
+    delete current.animation.previewStarted;
     // Sliders update the poster immediately. Encode when the user settles on a look.
     job.timer = setTimeout(async () => {
       try {
@@ -300,6 +328,7 @@
             }
           },
           onFrame(done, total) {
+            previewProgress.frame(job.controller.signal, done, total);
             const percent = Math.floor(100 * done / total);
             if (gifJob === job && job.percent !== percent) {
               job.percent = percent;
@@ -315,6 +344,8 @@
         if (gifJob !== job) return;
         job.failed = true;
         el('save-notice').textContent = error.message || 'Couldn’t prepare that GIF. Please try again.';
+      } finally {
+        previewProgress.finish(job.controller.signal);
       }
       updateGifControls();
     }, 200);
@@ -363,7 +394,7 @@
   }
 
   function featureVisibility(face) {
-    return {profile:face.profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek,
+    return {inkEyes:face.inkEyes, inkLips:face.inkLips, profile:face.profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek,
       leftEyeOpacity:face.leftEyeOpacity, rightEyeOpacity:face.rightEyeOpacity,
       noseOpacity:face.noseOpacity, mouthOpacity:face.mouthOpacity};
   }
@@ -373,7 +404,7 @@
     const firstLook = looks.indexOf(look);
     return {
       anchors:result.anchors, guideAnchors:result.anchors, rotation:0, adjustments:{},
-      geometry:result.mesh || result.profile ? result : window.ClownMesh.referenceFace(),
+      geometry:result.mesh || result.profile || result.inkLips || result.inkEyes ? result : window.ClownMesh.referenceFace(),
       look:looks[(firstLook + index) % looks.length], intensity:el('amount').valueAsNumber,
       ...featureVisibility(result),
       baseSizes, detected, manuallyPlaced:false
@@ -535,6 +566,7 @@
 
   function showPhoto(source, anchors, name, isSample, detected = false, baseSizes = {}, faces = [], animation = null, bodyPose = null) {
     if (fitDialog.open) {
+      closeMomentEditor();
       placementTrigger = null;
       fitDialog.close();
     }
@@ -569,9 +601,11 @@
     ++loadId;
     if (downloads.open) downloads.close();
     movieJob?.abort();
+    if (current?.animation) suspendPreview();
     opening?.abort();
     opening = new AbortController();
-    if (gifJob && !gifJob.blob) clearGifJob();
+    openingStarted = performance.now();
+    previewProgress.start(opening.signal, message, openingStarted);
     setLoading(true);
     el('notice').textContent = message;
     return opening.signal;
@@ -580,6 +614,8 @@
   function finishOpening(signal) {
     if (signal.aborted) return;
     setLoading(false);
+    // Keep the card in place when decoding hands off directly to frame rendering.
+    if (current?.animation?.previewStarted === undefined || fitDialog.open) previewProgress.finish(signal);
     if (current?.animation && !gifJob) queueDraw();
   }
 
@@ -694,6 +730,7 @@
       const source = animation ? animation.poster : await window.ClownPhoto.load(file);
       signal.throwIfAborted();
       el('notice').textContent = animation ? 'Finding faces across the clip…' : 'Finding eyes, nose, and mouth…';
+      previewProgress.phase(signal, animation ? 'Finding faces in the clip' : 'Finding faces');
       // Give the progress message a frame before cached detection starts CPU work.
       await new Promise(resolve => setTimeout(resolve, 20));
       signal.throwIfAborted();
@@ -704,6 +741,7 @@
       await findBodyOnlyFit(source, animation, fit, signal);
       signal.throwIfAborted();
       if (animation) {
+        animation.previewStarted = openingStarted;
         animation.fitPoster = fit.poster || source;
         animation.fitFrameIndex = fit.fitFrameIndex;
         animation.fitDetected = fit.detected === true;
@@ -754,11 +792,11 @@
   function updateGroupHint(playing) {
     let hint;
     if (current.groupSearch) hint = 'Looking for smaller faces…';
-    else if (current.animationMaxFaces > current.faces.length) hint = 'Other faces are painted as they appear.';
+    else if (current.animationMaxFaces > current.faces.length) hint = 'Open Adjust placement to edit faces at other moments.';
     else if (!hasFaceFit()) hint = 'Choose Add face to mark the first person.';
     else if (current.faces.length === 1) hint = 'One face marked. Use Add face for anyone missing.';
     else hint = 'Editing face ' + (current.faces.indexOf(activeFace) + 1) + ' of ' + current.faces.length +
-      (playing ? ' · Pause the GIF to switch faces.' : ' · Tap a face to switch.');
+      (playing ? ' · Open Adjust placement to choose a moment.' : ' · Tap a face to switch.');
     if (el('group-hint').textContent !== hint) el('group-hint').textContent = hint;
   }
   function syncLayers() {
@@ -864,8 +902,8 @@
     example.style.setProperty('--target-y', 100 * (target.y - exampleCrop.y) / exampleCrop.size + '%');
     el('fit-surface').setAttribute('aria-label', 'Place ' + title.toLowerCase() + ' on your photo');
     el('fit-back').disabled = index === 0;
-    el('fit-use-current').hidden = index !== 0 || placementTrigger === el('add-face');
-    if (!cursor) cursor = { ...activeFace.guideAnchors[name] };
+    el('fit-use-current').hidden = index !== 0 || !!newFace || placementTrigger === el('add-face');
+    if (!cursor) cursor = { ...(newFace || moment?.face || activeFace).guideAnchors[name] };
     drawFitMarks();
   }
 
@@ -898,13 +936,15 @@
     }
     const anchors = Object.fromEntries(featureNames.map((name, i) => [name, selectedPoints[i]]));
     // Four newly marked features supersede any automatic profile occlusion.
-    replaceProfile = Boolean((newFace || activeFace).profile);
-    draftBaseSizes = window.ClownPhoto.measureSizes(current.source, anchors);
+    replaceProfile = Boolean((newFace || moment?.face || activeFace).profile);
+    draftBaseSizes = window.ClownPhoto.measureSizes(moment?.source || current.source, anchors);
+    if (moment) moment.dirty = true;
     startRefining(anchors);
   }
 
   const handles = window.ClownDragPoints(el('fit-handles'), fitPhoto, (feature, point) => {
-    if (!draftAnchors) return;
+    if (!draftAnchors || moment?.loading) return;
+    if (moment) moment.dirty = true;
     if (feature === 'nose' && draftRotation) {
       // Rebase around the moved pivot, holding the other three marks still.
       const displayed = { ...turnAnchors(draftAnchors, draftRotation), nose: point };
@@ -943,6 +983,8 @@
   });
   sizeFeature.addEventListener('change', () => chooseSizeFeature(sizeFeature.value));
   sizeSlider.addEventListener('input', () => {
+    if (moment?.loading) return;
+    if (moment) moment.dirty = true;
     draftAdjustments[sizeFeature.value] = sizeSlider.valueAsNumber / 100;
     chooseSizeFeature(sizeFeature.value);
     queueFitDraw();
@@ -975,6 +1017,7 @@
     for (const id of ['drag-instructions', 'fit-handles', 'fit-apply', 'fit-size-tools', 'fit-tools-toggle', 'fit-close']) {
       el(id).hidden = !refining;
     }
+    if (moment && picking && (moment.edits.length || moment.changed)) el('fit-apply').hidden = false;
     showTools(false);
     if (refining) el('fit-target-label').textContent = 'Makeup preview';
     el(refining ? 'tools-zoom' : 'guide-zoom').append(viewTools);
@@ -985,12 +1028,13 @@
   }
 
   function setRotation(degrees) {
-    if (!draftAnchors) return;
+    if (!draftAnchors || moment?.loading) return;
+    if (moment && degrees !== draftRotation) moment.dirty = true;
     draftRotation = degrees % 360;
     if (draftRotation > 180) draftRotation -= 360;
     if (draftRotation < -180) draftRotation += 360;
     const displayed = turnAnchors(draftAnchors, draftRotation);
-    const subject = newFace || activeFace;
+    const subject = newFace || moment?.face || activeFace;
     handles.show(displayed, photo.width, photo.height, draftRotation === 0, replaceProfile ? null : subject);
     chooseSizeFeature(sizeFeature.value);
     renderPortrait(fitPhoto, displayed, draftBaseSizes, draftAdjustments);
@@ -1006,11 +1050,13 @@
     draftAnchors = { ...anchors };
     setFitMode('refine');
     el('fit-title').textContent = title;
-    sizeFeature.querySelector('[value="cheeks"]').disabled = look === 'pierrot';
+    sizeFeature.querySelector('[value="cheeks"]').disabled = (newFace || moment?.face || activeFace).look === 'pierrot';
     chooseSizeFeature('all');
     el('fit-surface').setAttribute('aria-label', 'Makeup placement points');
+    draftRotation = degrees;
     setRotation(degrees);
-    el('fit-title').focus({ preventScroll: true });
+    if (moment) showMomentTargets();
+    if (!moment || document.activeElement !== el('moment-position')) el('fit-title').focus({ preventScroll: true });
   }
 
   function startGuide(keyboard) {
@@ -1019,6 +1065,7 @@
     replaceProfile = false;
     handles.hide();
     setFitMode('guide');
+    if (moment) showMomentTargets();
     el('fit-title').textContent = placementTrigger === el('add-face') ? 'Mark the new face' : 'Place the points';
     renderPortrait(fitPhoto, null);
     const example = el('fit-example-art');
@@ -1034,7 +1081,7 @@
   }
 
   function startFacePicker(keyboard) {
-    newFace = createFace({anchors:activeFace.anchors}, 0, false, {});
+    newFace = createFace({anchors:(moment?.face || activeFace).anchors}, 0, false, {});
     draftAnchors = null;
     draftAdjustments = {};
     selectedPoints = [];
@@ -1043,12 +1090,13 @@
     handles.hide();
     fitView.reset();
     setFitMode('pick');
-    el('fit-title').textContent = 'Tap the missed face';
+    if (moment) showMomentTargets();
+    el('fit-title').textContent = moment && !moment.faces.length ? 'Tap a face' : 'Tap the missed face';
     el('pick-status').textContent = 'Aim for the nose.';
     el('fit-surface').setAttribute('aria-label', 'Choose the missed face');
     renderPortrait(fitPhoto, null);
     drawFitMarks();
-    el('fit-surface').focus({preventScroll:true});
+    if (!moment || document.activeElement !== el('moment-position')) el('fit-surface').focus({preventScroll:true});
   }
 
   function stopTapSearch() {
@@ -1075,13 +1123,13 @@
     const job = new AbortController();
     tapSearch = job;
     const portrait = current;
-    const known = hasFaceFit() ? portrait.faces : [];
+    const source = moment?.source || portrait.source;
+    const known = moment ? moment.faces.filter(face => face.detected || face.manuallyPlaced) : hasFaceFit() ? portrait.faces : [];
     cursor = point;
     showCursor = true;
     drawFitMarks();
     el('pick-status').textContent = 'Finding the eyes, nose, and mouth…';
     async function locate() {
-      const {source} = portrait;
       const hit = await window.ClownMesh.detectAt(source, point, known, job.signal);
       if (hit) {
         const face = window.ClownPhoto.profileFromMesh(hit, source.width, source.height);
@@ -1092,7 +1140,7 @@
       // A turned head can have a recognizable eyelid even when the mesh misses it.
       const candidates = await window.ClownPhoto.animationFaces(source, job.signal, {search:true});
       return window.ClownMesh.faceAtPoint(candidates.filter(face =>
-        face.profile && !known.some(person => window.ClownMesh.sameFace(person, face))), point);
+        !known.some(person => window.ClownMesh.sameFace(person, face))), point);
     }
 
     let result, timer;
@@ -1113,11 +1161,256 @@
       return;
     }
     const anchors = result?.anchors || estimateAtTap(point, known);
-    draftBaseSizes = window.ClownPhoto.measureSizes(portrait.source, anchors);
+    draftBaseSizes = window.ClownPhoto.measureSizes(source, anchors);
     newFace = createFace(result || {anchors}, 0, Boolean(result), draftBaseSizes);
+    if (moment) {
+      moment.dirty = true;
+      newFace.added = true;
+      if (current.modeOverride === false) newFace.subjectIndex = current.faces.indexOf(activeFace);
+    }
     startRefining(anchors, 0, result ? 'Check the fit' : 'Check estimated fit');
     fitView.frameFace(anchors, photo.width, photo.height);
+    if (moment) showMomentTargets();
   }
+
+  function mergeMomentEdits(faces, edits) {
+    const visible = faces.filter(face => face.detected || face.manuallyPlaced);
+    for (const edit of edits) {
+      const at = visible.findIndex(face =>
+        !face.editId && (!edit.added && edit.subjectIndex != null && face.subjectIndex != null
+          ? face.subjectIndex === edit.subjectIndex
+          : window.ClownMesh.sameFace({anchors:face.guideAnchors}, {anchors:edit.guideAnchors})));
+      const original = at < 0 ? null : visible[at];
+      const wearer = current.faces[edit.subjectIndex];
+      const face = {...original, ...edit, customLook:edit.look, look:wearer?.look || edit.look || activeFace.look,
+        intensity:wearer?.intensity ?? edit.intensity ?? activeFace.intensity, manuallyPlaced:true};
+      if (at < 0) visible.push(face);
+      else visible[at] = face;
+    }
+    return visible;
+  }
+
+  function stashMoment() {
+    if (!moment || !moment.dirty || !draftAnchors) return;
+    const face = newFace || moment.face;
+    if (!face) return;
+    const guide = newFace && !face.detected && !face.added ? draftAnchors : face.guideAnchors;
+    const edit = {
+      editId:face.editId || ++moment.nextId, frameIndex:moment.index, guideAnchors:guide,
+      anchors:{...draftAnchors}, rotation:draftRotation, baseSizes:draftBaseSizes,
+      adjustments:{...draftAdjustments}, ...(face.customLook ? {look:face.customLook} : {}),
+      subjectIndex:face.subjectIndex ?? (current.modeOverride === false ? moment.initialSubject : undefined),
+      added:Boolean(newFace || face.added), geometry:face.geometry, ...featureVisibility(face),
+      replaceProfile:replaceProfile || face.replaceProfile
+    };
+    if (edit.replaceProfile) {
+      Object.assign(edit, featureVisibility({}));
+      edit.geometry = window.ClownMesh.referenceFace();
+    }
+    const at = moment.edits.findIndex(entry => entry.editId === edit.editId);
+    if (at < 0) moment.edits.push(edit);
+    else moment.edits[at] = edit;
+    Object.assign(face,edit,{manuallyPlaced:true});
+    if (newFace) moment.faces.push(face);
+    moment.face = face;
+    moment.changed = true;
+    newFace = null;
+    moment.dirty = false;
+    moment.rail.pins(moment.edits);
+  }
+
+  function showMomentTargets() {
+    const box = el('moment-targets');
+    box.replaceChildren();
+    const visible = !!moment && !moment.loading && fitDialog.classList.contains('refining');
+    box.hidden = !visible;
+    el('moment-add').hidden = !!moment && !fitDialog.classList.contains('refining');
+    const selected = newFace || moment?.face;
+    el('moment-look-label').hidden = !visible || !selected || selected.subjectIndex != null;
+    el('moment-revert').hidden = !visible || !selected?.editId;
+    if (!visible) return;
+    if (selected) el('moment-look').value = selected.customLook || '';
+    for (const [index,face] of moment.faces.entries()) {
+      if (face === selected) continue;
+      const a = face.anchors;
+      const span = Math.max(8,Math.hypot(a.rightEye.x-a.leftEye.x,a.rightEye.y-a.leftEye.y));
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'moment-person';
+      button.setAttribute('aria-label','Edit face ' + (index+1) + ' at this moment');
+      button.style.left = 100 * (a.leftEye.x+a.rightEye.x+a.nose.x) / (3*photo.width) + '%';
+      button.style.top = 100 * ((a.leftEye.y+a.rightEye.y)/2+a.mouth.y) / (2*photo.height) + '%';
+      button.style.width = Math.min(100,190*span/photo.width) + '%';
+      button.style.height = Math.min(100,210*span/photo.height) + '%';
+      const number = document.createElement('span');
+      number.textContent = index+1;
+      button.append(number);
+      button.addEventListener('click', event => {
+        event.stopPropagation();
+        stashMoment();
+        chooseMomentFace(face);
+      });
+      box.append(button);
+    }
+  }
+
+  function chooseMomentFace(face, keyboard = false) {
+    newFace = null;
+    moment.face = face || null;
+    moment.dirty = false;
+    replaceProfile = false;
+    if (!face) {
+      startFacePicker(keyboard);
+      el('moment-hint').textContent = 'No face found at this moment.';
+      return;
+    }
+    draftBaseSizes = face.baseSizes;
+    draftAdjustments = {...face.adjustments};
+    startRefining(face.anchors,face.rotation);
+    el('moment-hint').textContent = moment.faces.length > 1 ?
+      'Tap a face to edit it from here in this shot.' : 'Edits follow this face from here in this shot.';
+    showMomentTargets();
+  }
+
+  function momentObservations(canvas, records) {
+    return records.map(record => {
+      const wearer = current.faces[record.subjectIndex];
+      const face = createFace(record,0,true,wearer?.baseSizes || window.ClownPhoto.measureSizes(canvas,record.anchors));
+      if (wearer) {
+        face.look = wearer.look;
+        face.intensity = wearer.intensity;
+        face.rotation = wearer.rotation;
+        face.adjustments = {...wearer.adjustments};
+        face.anchors = window.ClownGifRender.fitPoints(wearer.guideAnchors,wearer.anchors,record.anchors,0);
+      }
+      face.subjectIndex = record.subjectIndex;
+      face.slot = record.slot;
+      return face;
+    });
+  }
+
+  function displayMoment(session,index,canvas,faces,keyboard) {
+    const selected = session.face?.subjectIndex ?? session.initialSubject;
+    const edits = session.edits.filter(entry => entry.frameIndex === index);
+    // The renderer knows exactly which earlier corrections survived to this frame.
+    // Carry their shape into the editor but give a new edit here its own start time.
+    for (const tracked of window.ClownGifRender.placementsAt(current.animation,index) || []) {
+      const previous = session.edits.find(edit => edit.editId === tracked.edit.editId);
+      if (!previous || previous.frameIndex >= index) continue;
+      const wearer = current.faces[tracked.subjectIndex];
+      const at = tracked.slot < 0 ? -1 : faces.findIndex(f => (f.slot ?? f.subjectIndex) === tracked.slot);
+      const raw = faces[at];
+      const face = {...previous,...raw, subjectIndex:tracked.subjectIndex, editId:undefined,
+        anchors:window.ClownGifRender.fitPoints(tracked.basis,previous.anchors,tracked.anatomy,0),
+        guideAnchors:tracked.anatomy, adjustments:previous.adjustments, baseSizes:previous.baseSizes,
+        rotation:previous.rotation, manuallyPlaced:true, customLook:previous.look, look:wearer?.look || previous.look || activeFace.look,
+        intensity:wearer?.intensity ?? previous.intensity ?? activeFace.intensity};
+      if (previous.replaceProfile) Object.assign(face,featureVisibility({}),{geometry:window.ClownMesh.referenceFace()});
+      if (at < 0) faces.push(face);
+      else faces[at] = face;
+    }
+    const visible = mergeMomentEdits(faces,edits);
+    session.faces = current.modeOverride === false ? visible.filter(f => f.subjectIndex === session.initialSubject) : visible;
+    session.source = canvas;
+    session.index = index;
+    session.loading = false;
+    fitDialog.classList.remove('moment-loading');
+    el('moment-add').disabled = el('fit-apply').disabled = false;
+    el('fit-surface').removeAttribute('aria-busy');
+    fitView.reset();
+    const saved = current.lastMoment === index && session.faces.find(f => f.editId && f.editId === current.lastMomentFace);
+    chooseMomentFace(saved || session.faces.find(f => f.subjectIndex === selected) || session.faces[0],keyboard);
+    if (session.addRequested && session.faces.length) startFacePicker(keyboard);
+    session.addRequested = false;
+  }
+
+  function openMomentEditor(keyboard,add) {
+    const portrait = current, clip = current.animation, reference = clip.fitFrameIndex || 0;
+    const edits = [...(current.momentEdits || [])];
+    const session = moment = {portrait,index:reference,source:portrait.source,faces:[],edits,
+      initialSubject:current.faces.indexOf(activeFace),addRequested:add,
+      nextId:Math.max(0,...edits.map(e=>e.editId))};
+    const poster = () => current.faces.map((face,subjectIndex)=>({...face,subjectIndex}));
+    fitDialog.classList.add('with-moments');
+    el('clip-moments').hidden = false;
+    const rawByFrame = new Map();
+    session.rail = window.ClownMoments(clip,reference,async (index,canvas,signal) => {
+      let faces;
+      if (index === reference) faces = poster();
+      else {
+        let raw = window.ClownGifRender.facesAt(clip,index) ?? rawByFrame.get(index);
+        if (!raw) {
+          raw = await window.ClownPhoto.animationFaces(canvas,signal,{search:true});
+          signal.throwIfAborted();
+          rawByFrame.set(index,raw);
+        }
+        faces = momentObservations(canvas,raw);
+      }
+      if (moment !== session || signal.aborted) return;
+      displayMoment(session,index,canvas,faces,false);
+    },() => {
+      stashMoment();
+      stopTapSearch();
+      session.loading = true;
+      fitDialog.classList.add('moment-loading');
+      el('moment-add').disabled = el('fit-apply').disabled = true;
+      el('fit-surface').setAttribute('aria-busy','true');
+      el('moment-hint').textContent = 'Finding faces at this moment…';
+      showMomentTargets();
+    },() => {
+      if (session !== moment) return;
+      session.rail.readout(session.index);
+      session.loading = false;
+      fitDialog.classList.remove('moment-loading');
+      el('moment-add').disabled = el('fit-apply').disabled = false;
+      el('fit-surface').removeAttribute('aria-busy');
+      chooseMomentFace(session.face,keyboard);
+      el('moment-hint').textContent = 'Couldn’t open that moment. Try another.';
+    });
+    session.rail.pins(edits);
+    if (current.lastMoment != null && current.lastMoment !== reference) {
+      session.addRequested = false;
+      displayMoment(session,reference,portrait.source,poster(),keyboard);
+      session.addRequested = add;
+      session.rail.select(current.lastMoment,true);
+    } else displayMoment(session,reference,portrait.source,poster(),keyboard);
+  }
+
+  function closeMomentEditor() {
+    if (!moment) return;
+    moment.rail.close();
+    moment = null;
+    fitDialog.classList.remove('with-moments','moment-loading');
+    el('clip-moments').hidden = true;
+    el('fit-apply').disabled = false;
+    el('fit-surface').removeAttribute('aria-busy');
+    showMomentTargets();
+  }
+
+  el('moment-add').addEventListener('click',event => {
+    if (!moment || moment.loading) return;
+    stashMoment();
+    startFacePicker(event.detail === 0);
+  });
+  el('moment-revert').addEventListener('click',() => {
+    const face = moment?.face;
+    if (!face?.editId || moment.loading) return;
+    moment.edits = moment.edits.filter(edit => edit.editId !== face.editId);
+    moment.changed = true;
+    moment.dirty = false;
+    moment.rail.pins(moment.edits);
+    moment.rail.select(moment.index,true);
+  });
+  for (const [value,label] of Object.entries(styles)) el('moment-look').add(new Option(label,value));
+  el('moment-look').addEventListener('change',() => {
+    if (!moment || moment.loading) return;
+    const face = newFace || moment.face;
+    face.customLook = el('moment-look').value;
+    face.look = face.customLook || activeFace.look;
+    sizeFeature.querySelector('[value="cheeks"]').disabled = face.look === 'pierrot';
+    moment.dirty = true;
+    queueFitDraw();
+  });
 
   function openPlacement(keyboard, trigger = el('place')) {
     if (document.querySelector('dialog[open]')) return;
@@ -1134,13 +1427,17 @@
     fitPhoto.height = photo.height;
     fitView.reset();
     el('fit-surface').style.setProperty('--fit-aspect', fitPhoto.width / fitPhoto.height);
-    const subject = newFace || activeFace;
+    const subject = newFace || moment?.face || activeFace;
     draftBaseSizes = subject.baseSizes;
     draftAdjustments = { ...subject.adjustments };
     fitDialog.showModal();
     if (current.animation) {
-      if (!gifJob?.blob) clearGifJob();
+      suspendPreview();
       updateGifControls();
+    }
+    if (current.animation?.frameCount > 1) {
+      openMomentEditor(keyboard, trigger === el('add-face'));
+      return;
     }
     if (trigger === el('add-face')) {
       startFacePicker(keyboard);
@@ -1155,6 +1452,7 @@
   });
   const clamp = (value, max) => Math.max(0, Math.min(max, value));
   el('fit-surface').addEventListener('click', event => {
+    if (moment?.loading) return;
     if (draftAnchors) {
       if (event.target === fitPhoto && !el('fit-tools').hidden) setRotation(draftRotation + 5);
       return;
@@ -1169,7 +1467,7 @@
     else mark(point);
   });
   el('fit-surface').addEventListener('keydown', event => {
-    if (draftAnchors) return;
+    if (draftAnchors || moment?.loading) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       showCursor = true;
@@ -1193,13 +1491,32 @@
     el('fit-surface').focus({ preventScroll: true });
   });
   el('fit-use-current').addEventListener('click', () => {
-    draftBaseSizes = activeFace.baseSizes;
-    startRefining(activeFace.anchors, activeFace.rotation);
+    const face = moment?.face || activeFace;
+    draftBaseSizes = face.baseSizes;
+    startRefining(face.anchors, face.rotation);
   });
   el('fit-manual').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-repick').addEventListener('click', event => startFacePicker(event.detail === 0));
   el('fit-replace').addEventListener('click', event => startGuide(event.detail === 0));
   el('fit-apply').addEventListener('click', () => {
+    if (moment) {
+      if (moment.loading || moment.portrait !== current) return;
+      stashMoment();
+      current.momentEdits = moment.edits;
+      current.lastMoment = moment.index;
+      current.lastMomentFace = moment.face?.editId;
+      const selected = moment.face?.subjectIndex;
+      activeFace = current.faces[selected] || current.faces[moment.initialSubject] || current.faces[0];
+      look = activeFace.look;
+      el('amount').value = activeFace.intensity;
+      syncAmount();
+      displayLook();
+      refreshGroupControls();
+      el('placement-tip').textContent = 'Fit saved.';
+      fitDialog.close();
+      compare(true);
+      return;
+    }
     if (!draftAnchors) return;
     if (newFace) {
       if (hasFaceFit()) current.faces.push(newFace);
@@ -1231,6 +1548,7 @@
   el('fit-cancel').addEventListener('click', () => fitDialog.close());
   fitDialog.addEventListener('close', () => {
     if (fitDialog.open) return;
+    closeMomentEditor();
     stopTapSearch();
     newFace = null;
     if (placementTrigger === el('face-paint') && !hasFaceFit()) {
@@ -1314,7 +1632,7 @@
     const name = exportName('video');
     const status = el('export-status');
     try {
-      if (!gifJob?.blob) clearGifJob();
+      suspendPreview();
       draw();
       const timeline = animation.movieTimeline();
       const options = renderOptions(signal, timeline);
@@ -1322,12 +1640,14 @@
       updateGifControls();
       el('download-close').setAttribute('aria-label', 'Cancel video export');
       status.textContent = 'Preparing MP4…';
+      previewProgress.start(signal, 'Preparing your MP4');
       await loadAnimationScript('mp4-export.js');
       signal.throwIfAborted();
       const blob = await window.ClownMp4.exportVideo({
         file:animation.file, duration:timeline.duration, frameCount:timeline.frameCount, signal,
         frames:window.ClownGifRender.renderFrames(timeline, options, true),
         onFrame(done, total) {
+          previewProgress.frame(signal, done, total);
           const text = 'Preparing MP4 · ' + Math.floor(100 * done / total) + '%';
           if (status.textContent !== text) status.textContent = text;
         },
@@ -1340,6 +1660,7 @@
         (downloads.open ? status : el('save-notice')).textContent = error.message || 'Couldn’t export that MP4. Try again.';
       }
     } finally {
+      previewProgress.finish(signal);
       movieJob = null;
       el('export-video').disabled = false;
       el('download-close').setAttribute('aria-label', 'Close downloads');

@@ -8,6 +8,8 @@ For GIFs and short videos, the booth samples the clip for a placement frame and 
 
 Upload an MP4, MOV, or WebM that your browser can play, up to 15 seconds long. The makeup follows the face, even if it appears after the opening frame. Choose **Download video** or **Save video**, then **MP4 video** to keep the original sound, or **Animated GIF** for a silent loop. MP4 exports run at up to 24 frames per second and GIFs at up to 12. MP4 export requires a supported browser video encoder.
 
+For a GIF or video, open **Adjust placement** and scrub the filmstrip to a moment. Tap a face to move its four points or use **Add face** to mark someone the booth missed. A diamond marks each saved edit. The edit follows that face forward within the shot.
+
 On iPhone and iPad, open the image’s save options and choose **Save Image** or **Save Video** when offered. On Android, available photo apps depend on the installed share targets. The mobile preview also supports touching and holding the image or downloading the original file.
 
 [Open Clown Booth](https://clownbooth.com/)

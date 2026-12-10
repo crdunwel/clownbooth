@@ -23,7 +23,12 @@ function frame(background, people = []) {
     for (const person of people) {
       const dx = x-person.anchors.nose.x, dy = y-person.anchors.leftEye.y;
       if (Math.abs(dx) < 13 && Math.abs(dy) < 14) {
-        value = 100 + 98*Math.sin(dx*1.5 + dy*0.81 + person.texture);
+        if (person.speckled) {
+          const noise = Math.sin(dx*12.9898 + dy*78.233)*43758.5453;
+          value = 15 + 220*(noise-Math.floor(noise));
+        } else {
+          value = 100 + 98*Math.sin(dx*1.5 + dy*0.81 + person.texture);
+        }
       }
     }
     const index = 4*(y*width+x);
@@ -75,6 +80,7 @@ function createRenderer() {
   runInNewContext(renderer,{window,document});
   return {
     get calls() { return calls; },
+    facesAt:window.ClownGifRender.facesAt, placementsAt:window.ClownGifRender.placementsAt,
     async render(source, faces, options = {}) {
       const counts = [], frames = [];
       const stream = window.ClownGifRender.renderFrames(source,{
@@ -153,4 +159,98 @@ test('isolated sparse frontal readings keep the established visible eye',async (
   const source = timeline(frames);
   const result = await engine.render(source,[subject(alice.anchors,profile)]);
   assert.deepEqual(result.frames.map(f => f[0].eyes),[[0,1],[0,1],[0,1],[0,1],[0,1],[0,1],[1,1]]);
+});
+
+test('late corrections follow one wearer, supersede only that wearer, and end at a cut', async () => {
+  const engine = createRenderer();
+  const frames = [[alice],[alice,bob],[aliceMoving,bob],[aliceMoving,bob],[aliceMoving,bob],[aliceMoving,bob]];
+  const source = timeline(frames.map((people,i) => frame(i === 5 ? 200 : 20,people)));
+  const moved = (person,dy) => ({...person.anchors,mouth:{...person.anchors.mouth,y:person.anchors.mouth.y+dy}});
+  const edit = (person,frameIndex,dy) => ({frameIndex,guideAnchors:person.anchors,anchors:moved(person,dy)});
+  const edits = [edit(bob,1,2),{...edit(aliceMoving,2,4),subjectIndex:0},edit(bob,3,-1)];
+  assert.equal(engine.facesAt(source,0),null);
+  const subjectFaces = [subject(alice.anchors)];
+  const base = await engine.render(source,subjectFaces);
+  const cached = engine.calls;
+  const result = await engine.render(source,subjectFaces,{momentEdits:edits});
+  assert.equal(engine.calls,cached);
+  const displacement = (i,look) => {
+    const find = render => render.frames[i].find(f => f.look === look);
+    return find(result).points.mouth.y-find(base).points.mouth.y;
+  };
+  assert.deepEqual(result.frames.map(f => f.length),base.frames.map(f => f.length));
+  assert.deepEqual([0,1,2,3,4,5].map(i=>displacement(i,'poster look')),[0,0,4,4,4,0]);
+  assert.deepEqual([1,2,3,4,5].map(i=>displacement(i,'new arrival')),[2,2,-1,-1,0]);
+  const records = [...engine.facesAt(source,2)];
+  assert.equal(records.find(f=>f.slot === 0).subjectIndex,0);
+  assert.equal(records.find(f=>f.slot === 1).subjectIndex,undefined);
+  assert.equal(engine.placementsAt(source,4).length,2);
+  assert.equal(engine.placementsAt(source,5).length,0);
+});
+
+test('a manually added drawing follows texture, disappears at the cut, and stays off in Before', async () => {
+  const engine = createRenderer();
+  const frames = [frame(20,[alice]),frame(20,[alice,bob]),frame(20,[alice,bob]),frame(210)];
+  // Pixels remain, but no detector has ever returned Bob.
+  frames[1].people = [alice];
+  frames[2].people = [alice];
+  const source = timeline(frames);
+  const edit = {frameIndex:1,added:true,guideAnchors:bob.anchors,anchors:bob.anchors};
+  const config = {momentEdits:[edit]};
+  const result = await engine.render(source,[subject(alice.anchors)],config);
+  assert.deepEqual(result.frames.map(frame=>frame.length),[1,2,2,0]);
+  assert.equal(result.frames[2].find(f=>f.look==='new arrival').points.nose.x,bob.anchors.nose.x);
+  const before = await engine.render(source,[],config);
+  assert.deepEqual(before.frames.map(frame=>frame.length),[0,0,0,0]);
+});
+
+test('steady short frames reuse geometry, but immediately scan a newly changed region', async () => {
+  const engine = createRenderer();
+  const inputs = [frame(20,[alice]),frame(20,[alice]),frame(20,[alice]),frame(20,[alice,bob])];
+  const source = timeline(inputs);
+  source.frames = async function* () {
+    for (const [index,canvas] of inputs.entries()) yield {index,canvas,delay:50};
+  };
+  const result = await engine.render(source,[subject(alice.anchors)]);
+  assert.ok(engine.calls < inputs.length);
+  assert.deepEqual(result.frames.map(frame=>frame.length),[1,1,1,2]);
+});
+
+test('a verified camera zoom carries the edit until the picture actually changes', async () => {
+  const engine = createRenderer(), center = 64;
+  function zoom(scale, cut = false) {
+    const wearer = {anchors:anchors(center,32,18*scale),texture:0};
+    const image = frame(20,[wearer]);
+    for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+      const dx = (x-center)/scale, dy = (y-32)/scale;
+      const sample = Math.round(121+65*Math.sin(dx*.32+dy*.81)+52*Math.cos(dx*.55-dy*.35));
+      const i = 4*(y*width+x);
+      image.data[i] = image.data[i+1] = image.data[i+2] = cut ? 255-sample : sample;
+    }
+    return image;
+  }
+  const inputs = [zoom(1),zoom(1),zoom(1.38),zoom(1.38,true)];
+  const source = timeline(inputs);
+  const guide = inputs[1].people[0].anchors;
+  const edit = {frameIndex:1,guideAnchors:guide,anchors:{...guide,mouth:{x:guide.mouth.x,y:guide.mouth.y+2}}};
+  const {frames} = await engine.render(source,[subject(guide)],{momentEdits:[edit]});
+  assert.equal(engine.placementsAt(source,0).length,0);
+  assert.equal(engine.placementsAt(source,1).length,1);
+  assert.equal(engine.placementsAt(source,2).length,1);
+  assert.equal(engine.placementsAt(source,3).length,0);
+  assert.ok(Math.abs(frames[2][0].points.mouth.y - inputs[2].people[0].anchors.mouth.y-2*1.38)<1e-6);
+});
+
+test('a lost partial track cannot steal the continuing face when its texture reappears', async () => {
+  const engine = createRenderer();
+  const person = x => ({anchors:anchors(x,24,14),speckled:true});
+  const continuing = person(32);
+  const lost = {...person(49),profile:true,leftEyeOpacity:1,rightEyeOpacity:0,noseOpacity:1,mouthOpacity:1};
+  const frames = [frame(20,[continuing,lost]),frame(20,[person(37)]),frame(20,[person(42)])];
+  // Last frame has pixels for one face and no detections. Both old patch
+  // templates match it because the two drawn people had the same texture.
+  frames[2].people = [];
+  const result = await engine.render(timeline(frames),[subject(continuing.anchors)]);
+  assert.deepEqual(result.frames.map(people=>people.length),[2,1,1]);
+  assert.equal(result.frames[2][0].look,'poster look');
 });

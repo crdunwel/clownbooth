@@ -4,6 +4,7 @@
   const features = ['leftEye', 'rightEye', 'nose', 'mouth'];
   const trackingCache = new WeakMap();
   const poseCache = new WeakMap();
+  const placementCache = new WeakMap();
   const span = ({leftEye, rightEye}) => Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y);
 
   function surface(width, height, read = false) {
@@ -335,7 +336,7 @@
   // towards the camera without permanently hiding an eye on later frames.
   function featureVisibility(face) {
     const profile = Boolean(face.profile), fallback = profile ? 0 : 1;
-    return {profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek,
+    return {profile, profileSpan:face.profileSpan, profileCheek:face.profileCheek, inkLips:face.inkLips, inkEyes:face.inkEyes,
       leftEyeOpacity:face.leftEyeOpacity ?? fallback, rightEyeOpacity:face.rightEyeOpacity ?? fallback,
       noseOpacity:face.noseOpacity ?? fallback, mouthOpacity:face.mouthOpacity ?? fallback};
   }
@@ -360,7 +361,7 @@
   }
 
   function unpackMesh(track, fallback) {
-    if (track.sparse) return track.profile ? track : window.ClownMesh.referenceFace();
+    if (track.sparse) return track.profile || track.inkLips || track.inkEyes ? track : window.ClownMesh.referenceFace();
     if (!track.data) return fallback;
     const mesh = Array.from({length:track.data.length/3}, (_,i) =>
       ({x:track.data[3*i], y:track.data[3*i+1], z:track.data[3*i+2]}));
@@ -377,6 +378,25 @@
       samples++;
     }
     return sum > 32*samples && changed > 0.33*samples;
+  }
+
+  // A whole-frame average hides a small person entering at one edge. Measure
+  // the busiest tile too before borrowing a fit for one short frame.
+  function quietMotion(before, after, w, h) {
+    let peak = 0, total = 0, count = 0;
+    for (let y = 0; y < h; y += 16) for (let x = 0; x < w; x += 16) {
+      let delta = 0, samples = 0;
+      for (let row = y; row < Math.min(h,y+16); row += 2) {
+        for (let col = x; col < Math.min(w,x+16); col += 2) {
+          const k = row*w+col;
+          delta += Math.abs(before[k]-after[k]);
+          samples++;
+        }
+      }
+      peak = Math.max(peak, delta/samples);
+      total += delta; count += samples;
+    }
+    return {mean:total/count, peak};
   }
 
   // Sample the same face-relative locations at different scales and angles.
@@ -433,12 +453,12 @@
     const signature = JSON.stringify([bases, manual, faces.map(featureVisibility), referenceIndex, placeholder, discoverFaces]);
     let cache = trackingCache.get(source);
     if (!cache || cache.signature !== signature) {
-      cache = {signature, frames:[]};
+      cache = {signature, frames:[], subjects:faces};
       trackingCache.set(source,cache);
     }
     const allCached = cache.frames.length === source.frameCount;
     const references = [], identities = [], gaps = [];
-    let previous = [], prevGray, rotation = 0;
+    let previous = [], prevGray, rotation = 0, lastScan = -1, lastDeep = -1, elapsed = 0;
     const ratio = Math.min(1, 224/Math.max(source.width,source.height));
     const w = Math.max(1, Math.round(source.width*ratio)), h = Math.max(1, Math.round(source.height*ratio));
     const sx = w/source.width, sy = h/source.height;
@@ -450,28 +470,55 @@
       bases.forEach((anchors,i) => { identities[i] = appearance(anchors,posterGray,w,h,sx,sy); });
     }
 
-    async function follow(canvas,index,signal) {
+    async function follow(canvas,index,signal,delay) {
       if (allCached) return cache.frames[index];
       const gray = grayscale(canvas, small);
       const cut = sceneChanged(prevGray, gray);
       const atFit = index === referenceIndex && !placeholder;
+      // Long-held frames deserve a fresh measurement even at low frame rates.
+      elapsed += Math.max(20, Number(delay) || 100);
       const priorAppearance = references.map(ref => ref?.appearance);
       if (cut) references.fill(null);
       let tracks = cache.frames[index];
+      let predictions, search, redrawn;
       if (!tracks) {
         const slots = Math.max(bases.length, previous.length);
-        const predictions = Array.from({length:slots}, (_,i) => {
+        predictions = Array.from({length:slots}, (_,i) => {
           const old = previous[i];
           const anchors = (atFit && bases[i]) || old?.anchors || bases[i];
           if (!old?.visible || cut || atFit) return {anchors};
           return predict(anchors, prevGray, gray, w, h, sx, sy, old);
         });
+        const change = prevGray && !cut && !atFit && quietMotion(prevGray,gray,w,h);
+        const calm = change && change.mean < 4 && change.peak < 37;
+        const visible = previous.filter(track => track.visible);
+        const canBorrow = calm && elapsed-lastScan < 150 && change.peak < (visible.length ? 25 : 16) &&
+          previous.every((track,i) => !track.visible || (predictions[i].support >= 3 && !track.profile &&
+            !track.partial && !track.inkLips && !nearEdge(track.anchors,source.width,source.height)));
+        if (canBorrow) {
+          tracks = previous.map((track,i) => track.visible
+            ? {anchors:predictions[i].anchors, visible:true, shape:track.shape || track, ...featureVisibility(track)}
+            : track);
+        } else {
+          search = !index || cut || atFit || elapsed-lastDeep >= (calm ? 460 : 240);
+          if (!search && calm && change.peak < 30 && elapsed-lastScan < 150 && visible.length &&
+              visible.every(track => track.inkLips) && window.ClownPhoto?.drawingFaces) {
+            const hints = previous.flatMap((track,i) => track.visible && !track.profile && predictions[i].matched
+              ? [{anchors:predictions[i].anchors,inferred:true}] : []);
+            const ink = window.ClownPhoto.drawingFaces(canvas,hints).filter(face => face.inkLips);
+            if (ink.length === visible.length &&
+                visible.every(old => ink.filter(face => overlapsFace(old,face)).length === 1)) redrawn = ink;
+          }
+          if (search) lastDeep = elapsed;
+          if (!redrawn) lastScan = elapsed;
+        }
+      }
+      if (!tracks) {
         let candidates = [];
         try {
-          const search = !index || cut || atFit || index % 4 === 0;
-          candidates = window.ClownPhoto?.animationFaces
+          candidates = redrawn || (window.ClownPhoto?.animationFaces
             ? await window.ClownPhoto.animationFaces(canvas,signal,{search,rotation:cut ? 0 : rotation})
-            : await window.ClownMesh.detect(canvas,'FRAME');
+            : await window.ClownMesh.detect(canvas,'FRAME'));
         } catch { signal.throwIfAborted(); }
         signal.throwIfAborted();
         candidates = candidates.filter((face,j) => !candidates.slice(0,j).some(other => overlapsFace(face,other)));
@@ -513,7 +560,7 @@
           }
           const ref = references[i];
           let candidate = candidates[j];
-          if (!cut && ref?.profile && old?.visible && candidate && !candidate.mesh && index-ref.index <= 2) {
+          if (!cut && ref?.profile && (ref.leftEyeOpacity || ref.rightEyeOpacity) && old?.visible && candidate && !candidate.mesh && index-ref.index <= 2) {
             const key = ref.leftEyeOpacity > ref.rightEyeOpacity ? 'leftEye' : 'rightEye';
             const eyeFit = followPartial(ref, old.anchors, gray, w, h, sx, sy);
             if (eyeFit && candidate.profile && candidate[key+'Opacity'] > 0) {
@@ -560,6 +607,19 @@
           }
           return {anchors, visible:false};
         });
+        // A lost patch can reattach to the same lips as a continuing wearer
+        // when neither face is measured on this frame. Keep the continuous
+        // track if the independent nose and mouth projections coincide.
+        tracks.forEach((track,i) => {
+          if (!track.partial || previous[i]?.visible) return;
+          const occupied = tracks.some((other,j) => {
+            if (j === i || !other.visible || (!other.measured && !previous[j]?.visible)) return false;
+            const distance = Math.min(span(track.anchors),span(other.anchors));
+            return overlapsFace(track,other) && ['nose','mouth'].every(key =>
+              Math.hypot(track.anchors[key].x-other.anchors[key].x,track.anchors[key].y-other.anchors[key].y) < distance*.65);
+          });
+          if (occupied) tracks[i] = {anchors:track.anchors,visible:false};
+        });
         if (discoverFaces) {
           for (let j = 0; j < candidates.length; j++) {
             if (used.has(j) || tracks.some(t => t.visible && overlapsFace(t,candidates[j]))) continue;
@@ -569,8 +629,8 @@
             tracks[i] = {...packMesh(candidates[j]), visible:true, measured:true};
           }
         }
-        cache.frames[index] = tracks;
       }
+      cache.frames[index] = tracks;
       tracks.forEach((track,i) => {
         if (track.measured) {
           const sample = appearance(track.anchors,gray,w,h,sx,sy);
@@ -588,8 +648,126 @@
     return {bases, follow};
   }
 
+  function facesAt(source, index) {
+    const cache = trackingCache.get(source), tracks = cache?.frames[index];
+    if (!tracks) return null;
+    return tracks.flatMap((track,i) => {
+      if (!track.visible) return [];
+      const shape = track.shape || track;
+      const poster = cache.subjects[i]?.geometry;
+      const face = shape.data ? unpackMesh(shape) : !shape.sparse && !poster?.inferred && poster;
+      const mesh = face?.mesh && (shape === track && shape.data ? face.mesh : window.ClownMesh.warp(face,track.anchors));
+      return [{anchors:track.anchors, ...featureVisibility(track), mesh:mesh || undefined,
+        swapped:face?.swapped, slot:i, subjectIndex:i < cache.subjects.length ? i : undefined}];
+    });
+  }
+
+  function placementsAt(source,index) {
+    return placementCache.get(source)?.[index] ?? null;
+  }
+
+  function scaleFeatures(face) {
+    const sizes = {};
+    for (const name of [...features,'cheeks']) {
+      sizes[name] = (face.baseSizes?.[name] ?? 1)*(face.adjustments?.[name] ?? 1)*(face.adjustments?.all ?? 1);
+    }
+    return sizes;
+  }
+
+  // Fast zooms can look like a cut in fixed screen coordinates. Confirm
+  // continuity only if the eye-line transform also explains motion across
+  // the surrounding picture, including pixels well away from the face.
+  function sameMovingShot(before, after, from, to, w, h, sx, sy) {
+    const left = from.leftEye, next = to.leftEye;
+    const x = (from.rightEye.x-left.x)*sx, y = (from.rightEye.y-left.y)*sy;
+    const u = (to.rightEye.x-next.x)*sx, v = (to.rightEye.y-next.y)*sy;
+    const denom = x*x+y*y;
+    if (denom < 9) return false;
+    const a = (u*x+v*y)/denom, b = (v*x-u*y)/denom;
+    const scale = Math.hypot(a,b);
+    if (scale < .55 || scale > 1.85 || a < .68*scale) return false;
+    let plain = 0, aligned = 0, matches = 0, samples = 0;
+    for (let row = 3; row < h-2; row += 5) for (let col = 3; col < w-2; col += 5) {
+      const dx = col-left.x*sx, dy = row-left.y*sy;
+      const tx = Math.round(next.x*sx + a*dx-b*dy), ty = Math.round(next.y*sy + b*dx+a*dy);
+      if (tx < 1 || tx >= w-1 || ty < 1 || ty >= h-1) continue;
+      const i = row*w+col;
+      const error = Math.abs(before[i]-after[ty*w+tx]);
+      plain += Math.abs(before[i]-after[i]);
+      aligned += error;
+      if (error <= 24) matches++;
+      samples++;
+    }
+    return samples >= w*h/70 && matches >= samples*.66 && aligned < Math.min(27*samples,.72*plain);
+  }
+
+  // Edits are keyed to a person at a moment, not a reusable detector slot.
+  // A cut or lost track ends the edit. Hand-placed faces continue only when
+  // separate patches of the underlying picture agree about the movement.
+  function momentTracker(source, edits) {
+    const byFrame = new Map();
+    for (const edit of edits) {
+      if (!edit.guideAnchors || !edit.anchors) continue;
+      if (!byFrame.has(edit.frameIndex)) byFrame.set(edit.frameIndex,[]);
+      byFrame.get(edit.frameIndex).push({...edit,sizes:scaleFeatures(edit)});
+    }
+    const ratio = Math.min(1,224/Math.max(source.width,source.height));
+    const w = Math.max(1,Math.round(source.width*ratio)), h = Math.max(1,Math.round(source.height*ratio));
+    const sx = w/source.width, sy = h/source.height;
+    const small = surface(w,h,true);
+    small.globalCompositeOperation = 'copy';
+    let active = [], previous;
+
+    function nearest(anchors, tracks, hint) {
+      let winner = -1, best = Infinity;
+      tracks.forEach((track,i) => {
+        if (!track.visible || !overlapsFace({anchors},track)) return;
+        const d = Math.hypot(anchors.nose.x-track.anchors.nose.x,anchors.nose.y-track.anchors.nose.y);
+        const cost = d/Math.max(1,span(anchors)) + Math.abs(Math.log(span(track.anchors)/Math.max(1,span(anchors)))) - (i===hint ? 0.2 : 0);
+        if (cost < best) { winner = i; best = cost; }
+      });
+      return winner;
+    }
+    return (canvas,index,tracks) => {
+      const markers = byFrame.get(index) || [];
+      if (!active.length && !markers.length) return [];
+      const gray = grayscale(canvas,small);
+      const cut = sceneChanged(previous,gray);
+      active = active.filter(state => {
+        if (state.slot >= 0) {
+          const next = tracks[state.slot];
+          if (!next?.visible) return false;
+          const before = state.anatomy, after = next.anchors;
+          if (cut && !sameMovingShot(previous,gray,before,after,w,h,sx,sy)) return false;
+          const scale = Math.max(1, span(before), span(after));
+          if (Math.hypot(before.nose.x-after.nose.x,before.nose.y-after.nose.y) > 1.1*scale ||
+              Math.min(span(before),span(after)) < 0.48*scale) return false;
+          state.anatomy = after;
+        } else {
+          if (cut) return false;
+          const forecast = predict(state.anatomy,previous,gray,w,h,sx,sy,state.edit);
+          if (!forecast.matched) return false;
+          state.slot = nearest(forecast.anchors,tracks,state.edit.subjectIndex);
+          state.anatomy = state.slot < 0 ? forecast.anchors : tracks[state.slot].anchors;
+        }
+        return true;
+      });
+      for (const edit of markers) {
+        const slot = nearest(edit.guideAnchors,tracks,edit.subjectIndex);
+        active = active.filter(state => slot >= 0 ? state.slot !== slot :
+          !overlapsFace({anchors:edit.guideAnchors},{anchors:state.anatomy}));
+        // The user explicitly fitted this instant, including on a frame where
+        // an independent MP4 pass did not reproduce the preview's detection.
+        const basis = slot < 0 ? edit.guideAnchors : tracks[slot].anchors;
+        active.push({edit,slot,basis,anatomy:basis});
+      }
+      previous = gray;
+      return active;
+    };
+  }
+
   async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces,
-    discoverFaces = true, newFaceLook = faces[0], onFaceCount, signal}, movie = false) {
+    discoverFaces = true, newFaceLook = faces[0], momentEdits = [], onFaceCount, signal}, movie = false) {
     signal.throwIfAborted();
     // GIF palettes are expensive on long clips. MP4 encodes full-color,
     // even-sized frames at the editor's working resolution.
@@ -610,15 +788,12 @@
     const paint = surface(w,h,true);
     // Track the whole group so a solo selection keeps its identity when people move.
     const bodySubjectIndex = body?.subject ? subjects.indexOf(body.subject) : -1;
-    const styles = faces.map(face => {
-      const sizes = {};
-      for (const name of [...features,'cheeks']) {
-        sizes[name]=(face.baseSizes[name]??1)*(face.adjustments[name]??1)*(face.adjustments.all??1);
-      }
-      return {...face,sizes,trackIndex:subjects.indexOf(face)};
-    });
+    const styles = new Map(faces.map(face => [subjects.indexOf(face), {...face,sizes:scaleFeatures(face)}]));
+    const corrections = faces.length && momentEdits.length ? momentTracker(source,momentEdits) : null;
     const discover = discoverFaces && Boolean(faces.length);
     const motion = subjects.length ? tracker(source, subjects, discover) : null;
+    const placements = [];
+    if (faces.length) placementCache.set(source,placements);
     let maxFaces = 0;
     const followBody = body && bodyTracker(source, body);
     for await (const {canvas, delay, index} of source.frames(signal)) {
@@ -627,30 +802,48 @@
       paint.clearRect(0,0,w,h);
       paint.scale(w/source.width,h/source.height);
       paint.drawImage(canvas,0,0);
-      const tracks = motion ? await motion.follow(canvas, index, signal) : [];
+      const tracks = motion ? await motion.follow(canvas, index, signal, delay) : [];
       signal.throwIfAborted();
       if (followBody) {
         const pose = await followBody(canvas, index, signal, tracks[bodySubjectIndex]);
         signal.throwIfAborted();
         if (pose) window.ClownBodyArt.draw(paint, pose, body.look, body.intensity);
       }
+      const edits = corrections?.(canvas,index,tracks) || [];
+      placements[index] = edits.map(state => ({...state,
+        subjectIndex:state.slot >= 0 && state.slot < subjects.length ? state.slot : state.edit.subjectIndex}));
+      const overrides = new Map(edits.filter(state => state.slot >= 0).map(state => [state.slot,state]));
+      const additions = edits.filter(state => state.slot < 0);
       if (onFaceCount) {
-        const count = tracks.filter(t => t.visible).length;
+        const count = tracks.filter(t => t.visible).length + additions.length;
         if (count > maxFaces) { maxFaces = count; onFaceCount(count); }
       }
-      for (let i=tracks.length-1; discover && i>=subjects.length; i--) {
-        const track = tracks[i];
-        if (!track.visible || !newFaceLook || newFaceLook.intensity <= 0) continue;
-        window.ClownPaint.draw(paint,track.anchors,newFaceLook.look,newFaceLook.intensity/100,
-          featureVisibility(track),unpackMesh(track.shape || track,track.profile ? null : window.ClownMesh.referenceFace()),canvas);
+      for (const {edit,basis,anatomy} of additions) {
+        const style = styles.get(edit.subjectIndex) ||
+          {look:edit.look ?? newFaceLook?.look, intensity:edit.intensity ?? newFaceLook?.intensity};
+        if (!style.look || !(style.intensity > 0)) continue;
+        const points = fitPoints(basis,edit.anchors,anatomy,edit.rotation);
+        const sizes = {...edit.sizes,...featureVisibility(edit.replaceProfile ? {} : edit)};
+        if (sizes.inkLips) sizes.mouth = (edit.adjustments?.mouth ?? 1)*(edit.adjustments?.all ?? 1);
+        window.ClownPaint.draw(paint,points,style.look,style.intensity/100,
+          sizes,edit.geometry || window.ClownMesh.referenceFace(),canvas);
       }
-      for (let i=styles.length-1; i>=0; i--) {
-        const face = styles[i], track = tracks[face.trackIndex];
-        if (!track.visible || face.intensity <= 0) continue;
-        const anchors = fitPoints(motion.bases[face.trackIndex],face.anchors,track.anchors,face.rotation);
-        Object.assign(face.sizes, featureVisibility(track));
-        window.ClownPaint.draw(paint,anchors,face.look,face.intensity/100,face.sizes,
-          unpackMesh(track.shape || track,face.geometry),canvas);
+      for (let i=tracks.length-1; i>=0; i--) {
+        const track = tracks[i];
+        const registered = styles.get(i);
+        const correction = overrides.get(i);
+        const edit = correction?.edit;
+        const style = registered || (discover && i >= subjects.length &&
+          (edit ? {look:edit.look ?? newFaceLook?.look, intensity:edit.intensity ?? newFaceLook?.intensity} : newFaceLook));
+        if (!track.visible || !style?.look || !(style.intensity > 0)) continue;
+        const fit = edit || registered;
+        const anchors = fit ? fitPoints(correction?.basis || motion.bases[i],fit.anchors,track.anchors,fit.rotation) : track.anchors;
+        const manual = edit?.replaceProfile;
+        const sizes = {...fit?.sizes,...featureVisibility(manual ? {} : track)};
+        if (sizes.inkLips) sizes.mouth = (fit?.adjustments?.mouth ?? 1)*(fit?.adjustments?.all ?? 1);
+        const geometry = manual ? window.ClownMesh.referenceFace() :
+          unpackMesh(track.shape || track,fit?.geometry || (track.profile ? null : window.ClownMesh.referenceFace()));
+        window.ClownPaint.draw(paint,anchors,style.look,style.intensity/100,sizes,geometry,canvas);
       }
       output.fillRect(x,y,w,h);
       output.drawImage(paint.canvas,x,y,w,h);
@@ -673,5 +866,5 @@
     }
   }
 
-  window.ClownGifRender = {encode, renderFrames};
+  window.ClownGifRender = {encode, renderFrames, facesAt, placementsAt, fitPoints};
 })();

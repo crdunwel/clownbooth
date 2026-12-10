@@ -434,3 +434,29 @@ dialog p { font-size: .96rem; margin: 14px 0; }
 .export-option span { color: var(--muted); font-size: .76rem; font-weight: 500; }
 .export-option:hover { color: var(--red); }
 #export-status:empty { display: none; }
+
+.preview-progress {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 clamp(10px, 2vw, 20px);
+  margin-inline: auto;
+  width: min(19rem, calc(100% - 24px));
+  padding: 10px 15px 12px;
+  border: 1px solid #bdb49d;
+  border-radius: 9px;
+  background: #fffcf3;
+  color: #302c25;
+  box-shadow: 0 3px 12px #24332b30;
+  pointer-events: none;
+}
+.preview-progress[hidden] { display: none; }
+.progress-caption { display: flex; align-items: baseline; justify-content: space-between; gap: .75rem; font-size: .88rem; }
+#progress-count { font-size: .78rem; color: #625a4c; font-variant-numeric: tabular-nums; }
+.preview-progress progress { display: block; width: 100%; height: 6px; margin-top: 7px; accent-color: #b83527; border: 0; border-radius: 8px; overflow: hidden; }
+.preview-progress progress::-webkit-progress-bar { background: #e4ddcb; }
+.preview-progress progress::-webkit-progress-value { background: #b83527; }
+.preview-progress progress::-moz-progress-bar { background: #b83527; }
+.preview-progress progress:indeterminate { appearance: none; background: #e4ddcb linear-gradient(90deg, transparent, #bd4a39, transparent) no-repeat; background-size: 50% 100%; animation: progress-search 1.6s ease-in-out infinite alternate; }
+.preview-progress progress:indeterminate::-webkit-progress-bar { background: transparent; }
+@keyframes progress-search { from { background-position: 0 0; } to { background-position: 100% 0; } }
+@media (prefers-reduced-motion: reduce) { .preview-progress progress:indeterminate { animation: none; background-position: center; } }

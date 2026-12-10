@@ -53,6 +53,7 @@
   }
   </script>
   <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="moments.css">
   <link rel="stylesheet" href="share.css">
   <link rel="stylesheet" href="guide.css">
   <link rel="stylesheet" href="camera.css">
@@ -63,12 +64,15 @@
   <script defer src="mesh.js"></script>
   <script defer src="material.js"></script>
   <script defer src="paint.js"></script>
+  <script defer src="drawn-features.js"></script>
   <script defer src="photo.js"></script>
   <script defer src="drag-points.js"></script>
   <script defer src="fit-zoom.js"></script>
   <script defer src="save-media.js"></script>
   <script defer src="camera.js"></script>
   <script defer src="print-effects.js"></script>
+  <script defer src="moments.js"></script>
+  <script defer src="preview-progress.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="share.js"></script>
   <script defer src="guide.js"></script>
@@ -131,6 +135,10 @@
           <img hidden class="print" id="gif-preview" alt="Edited GIF preview">
           <div id="face-targets" role="group" aria-label="Choose a face to edit" hidden></div>
           <canvas id="photo" width="600" height="600" hidden aria-hidden="true"></canvas>
+          <div class="preview-progress" id="preview-progress" hidden>
+            <div class="progress-caption"><strong id="progress-phase" role="status"></strong><span id="progress-count" aria-hidden="true"></span></div>
+            <progress id="progress-bar" aria-labelledby="progress-phase"></progress>
+          </div>
           <div class="drop-banner" hidden>Drop your file</div>
         </div>
         <div class="preview-foot">
@@ -338,6 +346,14 @@
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>
       <button type="button" id="fit-close" aria-label="Cancel edits" title="Cancel edits" hidden>×</button>
     </div>
+    <section id="clip-moments" hidden aria-label="Animation moments">
+      <div class="moment-heading"><label for="moment-position">Choose a moment</label><output id="moment-time" for="moment-position"></output></div>
+      <div class="moment-track">
+        <div id="moment-thumbs" aria-hidden="true"></div><div id="moment-pins" role="group" aria-label="Saved moments"></div>
+        <input id="moment-position" type="range" min="0" max="1" step="1" value="0" aria-describedby="moment-hint">
+      </div>
+      <div class="moment-actions"><span id="moment-hint" role="status"></span><button type="button" class="text-button" id="moment-add">+ Add face</button></div>
+    </section>
     <p id="pick-status" role="status" hidden></p>
     <p id="drag-instructions" hidden>Drag to move. Tap a dot to resize.<span class="zoom-sr"> You can also nudge a focused dot with the arrow keys.</span></p>
     <div id="fit-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -362,7 +378,7 @@
       </aside>
       <section class="fit-target" aria-labelledby="fit-target-label"><h3 class="fit-pane-label" id="fit-target-label">Your photo</h3>
         <div id="fit-mat"><div id="fit-surface" tabindex="0" role="button" aria-label="Place the left eye on your photo" aria-describedby="fit-prompt fit-keys">
-          <div id="fit-content"><canvas id="fit-photo" aria-hidden="true"></canvas><div id="fit-marks" aria-hidden="true"></div><div id="fit-handles" hidden></div></div>
+          <div id="fit-content"><canvas id="fit-photo" aria-hidden="true"></canvas><div id="fit-marks" aria-hidden="true"></div><div id="moment-targets" hidden></div><div id="fit-handles" hidden></div></div>
         </div></div>
         <div id="guide-zoom"><div class="fit-view-tools">
           <div id="zoom-controls" role="group" aria-label="Photo zoom" aria-describedby="zoom-help zoom-keys">
@@ -377,6 +393,8 @@
       </section>
     </div>
     <div id="fit-tools" hidden>
+      <label id="moment-look-label" hidden>Look <select id="moment-look"><option value="">Match main look</option></select></label>
+      <button type="button" class="text-button" id="moment-revert" hidden>Remove this edit</button>
       <div id="tools-zoom"></div>
       <div id="fit-rotation" role="group" aria-label="Extra rotation">
         <span>Rotate</span>

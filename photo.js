@@ -385,7 +385,7 @@
       const core=rows.filter(row=>row.width>=.86*diameter);
       const x=core.reduce((sum,row)=>sum+row.x,0)/core.length;
       const y=core.reduce((sum,row)=>sum+row.y,0)/core.length;
-      pupils.push({x,y,diameter,glintX:(gx-x)/diameter,glintY:(gy-y)/diameter});
+      pupils.push({x,y,diameter,height:Math.max(gh*2,rows.at(-1).y-rows[0].y+1),glintX:(gx-x)/diameter,glintY:(gy-y)/diameter});
     }
     const pairs=[];
     for (let i=0; i<pupils.length; i++) for (let j=i+1; j<pupils.length; j++) {
@@ -397,6 +397,7 @@
       if (similarity<.60 || Math.hypot(a.glintX-b.glintX,a.glintY-b.glintY)>.35) continue;
       const x=(a.x+b.x)/2, y=(a.y+b.y)/2;
       pairs.push({inferred:true, detected:true, noseOpacity:0, mouthOpacity:0, score:span*similarity,
+        inkEyes:[a,b].map(p=>({rx:p.diameter*.5/span,ry:Math.min(p.diameter,p.height)*.5/span})),
         anchors:{leftEye:{x:a.x/scale,y:a.y/scale},rightEye:{x:b.x/scale,y:b.y/scale},
           nose:{x:(x-.62*dy)/scale,y:(y+.62*dx)/scale},mouth:{x:(x-dy)/scale,y:(y+dx)/scale}}});
     }
@@ -589,13 +590,42 @@
     }));
   }
 
+  // The face detector responds differently to the two yaw directions. Give
+  // it one reflected view when the ordinary models and drawing fit are empty.
+  // Accept only a measured 3D profile with visible features on the original.
+  async function reflectedProfiles(source, signal) {
+    const width=source.width,height=source.height,scale=Math.min(1,384/Math.max(width,height));
+    const mirror=document.createElement('canvas');
+    mirror.width=Math.max(1,Math.round(width*scale)); mirror.height=Math.max(1,Math.round(height*scale));
+    const ctx=mirror.getContext('2d');
+    ctx.translate(mirror.width,0); ctx.scale(-1,1);
+    ctx.drawImage(source,0,0,mirror.width,mirror.height);
+    try {
+      const measured=await window.ClownMesh.detect(mirror,'FRAME',undefined,signal);
+      const faces=measured.map(face=>window.ClownMesh.unreflectFace(face,width,height,mirror.width,mirror.height));
+      return profileFacesFromMesh(faces,width,height).filter(face=>{
+        const eye=face.anchors[face.leftEyeOpacity ? 'leftEye' : 'rightEye'];
+        return face.profile && face.noseOpacity && face.mouthOpacity && eye.x>=0 && eye.x<width &&
+          eye.y>=0 && eye.y<height && face.profileSpan>=Math.max(10,.05*Math.min(width,height));
+      });
+    } catch {
+      signal?.throwIfAborted();
+      return [];
+    }
+  }
+
+  function drawingFaces(canvas, sparseHints = []) {
+    return window.ClownDrawing.fit(animationPixels(canvas), sparseHints);
+  }
+
   async function animationFaces(canvas, signal, {search=false,rotation=0}={}) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width,canvas.height)<24) return [];
-    let dense=[];
+    let dense=[],denseReady=false;
     try {
       dense=window.ClownMesh.animationDetect ? await window.ClownMesh.animationDetect(canvas,{search,rotation},signal)
         : await window.ClownMesh.detect(canvas,'FRAME',undefined,signal);
+      denseReady=true;
     }
     catch { signal?.throwIfAborted(); }
     dense=profileFacesFromMesh(dense,canvas.width,canvas.height);
@@ -620,20 +650,24 @@
         }
       } catch { signal?.throwIfAborted(); }
     }
-    return faces;
+    const drawn=window.ClownDrawing.fit(frame,faces);
+    return !drawn.length && denseReady && search ? reflectedProfiles(canvas,signal) : drawn;
   }
 
   async function fit(canvas, probe = false, signal) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width, canvas.height) >= 24) {
-      let timer, faces=[];
+      let timer, pixels, faces=[], denseReady=false;
       try {
         // The editor remains usable when the dense model download stalls.
         const found = await Promise.race([
           window.ClownMesh.detect(canvas, probe ? 'FRAME' : 'IMAGE', undefined, signal),
-          new Promise(resolve => { timer = setTimeout(() => resolve([]), probe ? 800 : 15000); }),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), probe ? 800 : 15000); }),
         ]);
-        faces=profileFacesFromMesh(found,canvas.width,canvas.height);
+        if (found) {
+          denseReady=true;
+          faces=profileFacesFromMesh(found,canvas.width,canvas.height);
+        }
       } catch {
         signal?.throwIfAborted();
       } finally {
@@ -649,7 +683,7 @@
           signal?.throwIfAborted();
           const proposals=await detector?.detectMany?.(canvas,{search:true,signal}) || [];
           signal?.throwIfAborted();
-          const pixels=animationPixels(canvas);
+          pixels=animationPixels(canvas);
           let fallback=sparseFaces(proposals,pixels);
           if (!probe && !faces.length && !fallback.length && proposals.some(face=>face.confidence>.93)) {
             fallback=sparseFaces(proposals,pixels,true);
@@ -665,6 +699,8 @@
       } catch {
         signal?.throwIfAborted();
       }
+      if (pixels) faces=window.ClownDrawing.fit(pixels,faces);
+      if (!faces.length && !probe && denseReady) faces=await reflectedProfiles(canvas,signal);
       if (faces.length) {
         const anchors=faces[0].anchors;
         return {faces,anchors,sizes:measureSizes(canvas,anchors),estimated:true,detected:true};
@@ -721,5 +757,5 @@
     }
   }
 
-  window.ClownPhoto = { load, fit, profileFromMesh, profileFacesFromMesh, animationFaces, fitAnimation, fitVideo:fitAnimation, measureSizes, template };
+  window.ClownPhoto = { load, fit, profileFromMesh, profileFacesFromMesh, animationFaces, drawingFaces, fitAnimation, fitVideo:fitAnimation, measureSizes, template };
 })();

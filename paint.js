@@ -597,7 +597,9 @@
     const eyes = [visibility('leftEye'), visibility('rightEye')];
     // A neutral frontal mesh would place its skin outline and eye sockets on
     // the background of a profile. Only use geometry measured on this face.
-    const warped = face?.mesh && (!profile || !face.inferred) && window.ClownMesh?.warp(face, anchors);
+    const inkLips = sizes?.inkLips ?? face?.inkLips;
+    const inkEyes = sizes?.inkEyes ?? face?.inkEyes;
+    const warped = face?.mesh && (!(profile || inkLips) || !face.inferred) && window.ClownMesh?.warp(face, anchors);
     let dx = rightEye.x-leftEye.x, dy = rightEye.y-leftEye.y;
     let axisLength = Math.hypot(dx,dy);
     const profileSpan = sizes?.profileSpan ?? face?.profileSpan;
@@ -648,7 +650,7 @@
       if (mesh) layer.clip(mesh.skin, 'evenodd');
       const noseOpacity = visibility('nose');
       layer.save();
-      if (!profile) {
+      if (!profile && !inkLips) {
         // Eye-only detections cannot establish where the lower face is exposed.
         layer.globalAlpha *= noseOpacity;
         const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
@@ -666,6 +668,12 @@
         const p = toFace(i ? rightEye : leftEye);
         layer.save();
         layer.globalAlpha *= eyes[i];
+        if (inkEyes?.[i]) {
+          const pupil = inkEyes[i], stencil = new Path2D();
+          stencil.rect(-5, -5, 10, 10);
+          stencil.ellipse(p.x, p.y, pupil.rx, pupil.ry, -Math.atan2(sin,cos), 0, Math.PI*2);
+          layer.clip(stencil, 'evenodd');
+        }
         paintEye(layer, p, side, style, turn, size, eye);
         if (eye) paintLash(layer, eye, style, size);
         layer.restore();
@@ -676,7 +684,13 @@
       if (mouthOpacity > 0) {
         layer.save();
         layer.globalAlpha *= mouthOpacity;
-        if (profile && mesh) paintProfileLips(layer, mesh, style, sizeFactor(sizes?.mouth));
+        if (inkLips) {
+          const path = new Path2D(), size = sizeFactor(sizes?.mouth);
+          for (const ring of inkLips) trace(path, ring);
+          layer.translate(localMouth.x, localMouth.y);
+          layer.scale(size, size);
+          pigment(layer, path, lipColors[style] || lipColors.classic);
+        } else if (profile && mesh) paintProfileLips(layer, mesh, style, sizeFactor(sizes?.mouth));
         else if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
         else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
         layer.restore();

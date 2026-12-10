@@ -137,6 +137,13 @@
     const delays = source.list.map(f => f.delay);
     const cache = width * height * 4 * frameCount <= cacheBytes ? [] : null;
 
+    // For larger animations keep a few full-resolution compositor checkpoints
+    // within the same budget. Scrubbing then only decodes the intervening GIF
+    // patches. A checkpoint contains the canvas after the preceding disposal.
+    const maxCheckpoints = Math.floor(cacheBytes/(source.width*source.height*4));
+    const stride = !cache && maxCheckpoints ? Math.ceil(frameCount/(maxCheckpoints+1)) : Infinity;
+    const checkpoints = new Map();
+
     // Each iterator owns its compositor so a cancelled preview and a new export
     // can overlap. Only completed composite frames can enter the shared cache.
     async function* frames(signal, indices) {
@@ -154,9 +161,15 @@
       const output = scale < 1 ? canvas(width, height) : composite;
       const scaled = output === composite ? null : output.getContext('2d');
       if (scaled) scaled.globalCompositeOperation = 'copy';
+      let start = 0;
+      if (wanted?.size && checkpoints.size) {
+        const first = Math.min(...wanted);
+        for (const index of checkpoints.keys()) if (index <= first && index > start) start = index;
+        if (start) ctx.drawImage(checkpoints.get(start),0,0);
+      }
       let saved;
       try {
-        for (let index = 0; index <= last; index++) {
+        for (let index = start; index <= last; index++) {
           signal?.throwIfAborted();
           const frame = source.list[index];
           if (frame.disposal === 3) {
@@ -179,6 +192,8 @@
             ctx.clearRect(frame.left, frame.top, frame.width, frame.height);
             if (frame.disposal === 3) ctx.drawImage(saved, frame.left, frame.top);
           }
+          const next = index + 1;
+          if (next < frameCount && next % stride === 0 && !checkpoints.has(next)) checkpoints.set(next,copy(composite));
         }
       } finally {
         // Release large native canvas stores even if the iterator stops early.

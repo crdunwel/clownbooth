@@ -50,3 +50,27 @@ test('a smaller ear detection is discarded without losing a nearby person', () =
   assert.equal(fits.length,2);
   assert.equal(fits[1],neighbor);
 });
+
+test('reflecting a dense profile restores contour indices, eye visibility, depth and original image coordinates', () => {
+  runInNewContext(readFileSync(join(__dirname, '..', 'mesh.js'), 'utf8'), context);
+  const {unreflectFace}=context.window.ClownMesh;
+  const face=sideFace();
+  face.mesh[145]=point(85,60,-22);face.mesh[159]=point(91,60,-22);
+  face.mesh[386]=point(128,60,40);face.mesh[374]=point(130,60,40);
+  face.mesh[1]=point(150,87,-15);
+  face.mesh[13]=point(149,108);face.mesh[14]=point(150,112);
+  face.blinkLeft=.75;face.blinkRight=.1;
+  for (let i=468;i<478;i++) face.mesh[i]=point(50+i-468,44,6);
+  const reflected=unreflectFace(face,400,300,200,150);
+  assert.equal(reflected.mesh[263].x,400-2*face.mesh[33].x);
+  assert.equal(reflected.mesh[263].z,2*face.mesh[33].z);
+  assert.equal(reflected.mesh[476].x,400-2*face.mesh[469].x);
+  assert.equal(reflected.mesh[477].y,2*face.mesh[472].y);
+  assert.equal(reflected.blinkRight,face.blinkLeft);
+  const originalFit=profileFromMesh(face,200,150);
+  const mirroredFit=profileFromMesh(reflected,400,300);
+  assert.deepEqual([mirroredFit.leftEyeOpacity,mirroredFit.rightEyeOpacity],
+    [originalFit.rightEyeOpacity,originalFit.leftEyeOpacity]);
+  const restored=unreflectFace(reflected,200,150,400,300);
+  for (let i=0;i<478;i++) for (const axis of ['x','y','z']) assert.equal(restored.mesh[i][axis],face.mesh[i][axis]);
+});

@@ -26,6 +26,8 @@ jobs:
       - uses: actions/configure-pages@v6
       - name: Install build tools
         run: npm ci
+      - name: Test face placement and animation
+        run: node --test tests/*.test.cjs
       - name: Build the photo booth
         run: npm run build
       - uses: actions/upload-artifact@v6
