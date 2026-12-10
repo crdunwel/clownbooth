@@ -137,6 +137,41 @@
     return Object.fromEntries(features.map(k => [k,{x:last[k].x+best.x/sx, y:last[k].y+best.y/sy}]));
   }
 
+  // Eye matches can carry the head past the edge, but cannot establish that
+  // the lips are still exposed. Check separate patches along the last measured
+  // mouth against the current pixels before painting its extrapolated shape.
+  function mouthSupport(reference, anchors, gray, w, h, sx, sy) {
+    const start = reference.anchors.mouth, end = anchors.mouth;
+    const x = end.x*sx, y = end.y*sy;
+    const margin = Math.min(x, y, w-1-x, h-1-y);
+    if (margin <= 0) return 0;
+    const eyes = reference.anchors;
+    const dx = (eyes.rightEye.x-eyes.leftEye.x)*sx, dy = (eyes.rightEye.y-eyes.leftEye.y)*sy;
+    const d = Math.hypot(dx, dy);
+    const radius = Math.max(1, Math.min(4, Math.round(d*0.075)));
+    const positions = [];
+    for (const along of [0, -0.32, 0.32, -0.17, 0.17]) {
+      if (positions.some(m => Math.abs(m.along-along)*d < 3)) continue;
+      const offset = {x:along*dx, y:along*dy};
+      const from = {x:start.x*sx+offset.x, y:start.y*sy+offset.y};
+      const to = {x:x+offset.x, y:y+offset.y};
+      const patch = patchMotion(reference.gray, gray, w, h, from, radius, to);
+      if (!patch || patch.error > Math.min(15, 3+patch.contrast*0.13)) continue;
+      positions.push({along, x:patch.x-(Math.round(to.x)-Math.round(from.x)),
+        y:patch.y-(Math.round(to.y)-Math.round(from.y))});
+    }
+    // Require two independent regions to agree, including one on the lips
+    // themselves. A shirt collar or a visible cheek alone is insufficient.
+    for (const m of positions) {
+      if (Math.abs(m.along) > 0.2) continue;
+      if (positions.some(n => n !== m && Math.hypot(n.x-m.x,n.y-m.y) <= 1.6)) {
+        const coverage = Math.min(1, margin / Math.max(4, d*0.20));
+        return coverage*coverage*(3-2*coverage);
+      }
+    }
+    return 0;
+  }
+
   function grayscale(canvas, small) {
     const {width, height} = small.canvas;
     small.drawImage(canvas, 0, 0, width, height);
@@ -264,9 +299,40 @@
     };
   }
 
-  function packMesh(face) {
+  // Compare adjacent measured lips after aligning the head by its eye line.
+  // One weight for the entire contour keeps the inner and outer lips together.
+  function steadyLips(data, anchors, previous) {
+    if (!previous?.data) return;
+    const old = previous.anchors, start = old.leftEye, end = anchors.leftEye;
+    const dx = old.rightEye.x - start.x, dy = old.rightEye.y - start.y;
+    const ux = anchors.rightEye.x - end.x, uy = anchors.rightEye.y - end.y;
+    const length2 = dx*dx + dy*dy;
+    const eyeSpan = Math.hypot(ux, uy);
+    if (length2 < 1 || Math.hypot(end.x-start.x, end.y-start.y) > eyeSpan) return;
+    const a = (dx*ux + dy*uy) / length2, b = (dx*uy - dy*ux) / length2;
+    const band = Math.min(4, 0.04 * eyeSpan);
+    const offsets = [];
+    let largest = 0;
+    for (const index of window.ClownPaint.lipIndices) {
+      const i = 3 * index;
+      const x = previous.data[i] - start.x, y = previous.data[i+1] - start.y;
+      const ox = end.x + a*x - b*y - data[i], oy = end.y + b*x + a*y - data[i+1];
+      largest = Math.max(largest, Math.hypot(ox, oy));
+      // An expression change gets the current measurement with no delay.
+      if (largest >= band) return;
+      offsets.push([i, ox, oy]);
+    }
+    const weight = 0.7 * (1 - (largest/band)**2);
+    for (const [i, ox, oy] of offsets) {
+      data[i] += ox * weight;
+      data[i+1] += oy * weight;
+    }
+  }
+
+  function packMesh(face, previous) {
     const data = new Float32Array(face.mesh.length*3);
     face.mesh.forEach((p,i) => { data[3*i]=p.x; data[3*i+1]=p.y; data[3*i+2]=p.z; });
+    steadyLips(data, face.anchors, previous);
     return {anchors:face.anchors, swapped:face.swapped, data};
   }
 
@@ -341,7 +407,7 @@
           if (!matches.has(i) && !used.has(j)) { matches.set(i,candidates[j]); used.add(j); }
         }
         tracks = predictions.map(({anchors,matched,support},i) => {
-          if (matches.has(i)) return {...packMesh(matches.get(i)), visible:true};
+          if (matches.has(i)) return {...packMesh(matches.get(i), cache.frames[index-1]?.[i]), visible:true};
           const previous = last[i];
           if (references[i] && (nearEdge(previous, source.width, source.height) || nearEdge(anchors, source.width, source.height))) {
             const sx = w/source.width, sy = h/source.height;
@@ -358,6 +424,11 @@
           }
           const holdManual = !searchForFace && index >= referenceIndex && (!useModel || !meshFaces[i]);
           return {anchors, visible:matched || holdManual};
+        });
+        tracks.forEach((track,i) => {
+          if (track.visible && !track.data && references[i] && (track.partial || meshFaces[i] || searchForFace)) {
+            track.mouthOpacity = mouthSupport(references[i], track.anchors, gray, w, h, w/source.width, h/source.height);
+          }
         });
       }
       cache.frames[index] = tracks;
@@ -422,6 +493,7 @@
         const face = styles[i], track = tracks[face.trackIndex];
         if (!track.visible || face.intensity <= 0) continue;
         const anchors = fitPoints(motion.bases[face.trackIndex],face.anchors,track.anchors,face.rotation);
+        face.sizes.mouthOpacity = track.mouthOpacity ?? 1;
         window.ClownPaint.draw(paint,anchors,face.look,face.intensity/100,face.sizes,
           unpackMesh(track.shape || track,face.geometry),canvas);
       }

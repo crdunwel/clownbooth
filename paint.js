@@ -467,39 +467,60 @@
   }
 
   function paintMeshMouth(ctx, mouth, style, size, lip) {
-    const [outerTop, outerBottom, innerTop] = lip;
+    const [outerTop, outerBottom, innerTop, innerBottom] = lip;
     const bud = style === 'pierrot' || style === 'harlequin' || style === 'moonbeam';
     const color = lipColors[style] || lipColors.classic;
     const width = size * (bud ? (style === 'pierrot' ? 0.61 : 0.74) : style === 'rodeo' ? 0.98 : 1.08);
     const height = size * (bud ? 1.50 : style === 'bubblegum' ? 1.36 : 1.20);
     const project = p => ({ x: mouth.x + (p.x - mouth.x) * width, y: mouth.y + (p.y - mouth.y) * height });
-    const top = outerTop.map(project);
+    const top = outerTop.map(project), bottom = outerBottom.map(project);
     const mouthShape = new Path2D();
-    mouthShape.moveTo(top[0].x, top[0].y);
-    lipArc(mouthShape, top);
-    lipArc(mouthShape, outerBottom.map(project).reverse());
-    mouthShape.closePath();
-    if (!bud) {
-      const ends = [outerTop[0], outerTop[outerTop.length - 1]].sort((a,b) => a.x-b.x);
-      const half = Math.hypot(ends[1].x-ends[0].x, ends[1].y-ends[0].y) / 2;
-      for (let i=0; i<2; i++) {
-        const corner = project(ends[i]), side = i ? 1 : -1;
-        const reach = (style === 'rodeo' ? 0.34 : 0.49) * half * size;
-        const rise = reach * bounded(0.48 + (mouth.y-ends[i].y)/Math.max(0.03,half), 0.20, 1.1);
-        mouthShape.moveTo(corner.x-side*0.06*size,corner.y-0.016*size);
-        mouthShape.quadraticCurveTo(corner.x+side*reach*0.4,corner.y,corner.x+side*reach,corner.y-rise);
-        mouthShape.quadraticCurveTo(corner.x+side*reach*0.45,corner.y+0.068*size,corner.x-side*0.06*size,corner.y+0.02*size);
-        mouthShape.closePath();
+    const first = top[0], last = top[top.length - 1];
+    const length = Math.hypot(last.x - first.x, last.y - first.y);
+    if (length < 0.001) return;
+    if (bud) {
+      mouthShape.moveTo(first.x, first.y);
+      lipArc(mouthShape, top);
+      lipArc(mouthShape, bottom.slice().reverse());
+    } else {
+      // Trace the extensions as part of the lip outline. Separate, mirrored
+      // subpaths can cancel the overlapping pigment at one corner.
+      const tx = (last.x - first.x) / length, ty = (last.y - first.y) / length;
+      const lowerSide = Math.sign(tx*(bottom[5].y-top[5].y) - ty*(bottom[5].x-top[5].x)) || 1;
+      const nx = -ty*lowerSide, ny = tx*lowerSide;
+      const reach = length * (style === 'rodeo' ? 0.17 : 0.245);
+      function corner(point, side, end) {
+        const lift = ((mouth.x - point.x)*nx + (mouth.y - point.y)*ny) / (length / 2);
+        const rise = reach * bounded(0.48 + lift, 0.20, 1.1);
+        const tipX = point.x + side*tx*reach - nx*rise;
+        const tipY = point.y + side*ty*reach - ny*rise;
+        const upperX = point.x + side*tx*reach*0.4, upperY = point.y + side*ty*reach*0.4;
+        const lowerX = upperX + nx*0.068*size, lowerY = upperY + ny*0.068*size;
+        mouthShape.quadraticCurveTo(side > 0 ? upperX : lowerX, side > 0 ? upperY : lowerY, tipX, tipY);
+        mouthShape.quadraticCurveTo(side > 0 ? lowerX : upperX, side > 0 ? lowerY : upperY, end.x, end.y);
       }
+      const upper = top.slice(1, -1), lower = bottom.slice(1, -1).reverse();
+      mouthShape.moveTo(upper[0].x, upper[0].y);
+      lipArc(mouthShape, upper);
+      corner(last, 1, lower[0]);
+      lipArc(mouthShape, lower);
+      corner(first, -1, upper[0]);
     }
+    mouthShape.closePath();
     pigment(ctx, mouthShape, color);
-    // Retain the natural crease on a closed mouth. On an open mouth it sits at the lip edge.
+
+    // The real opening already supplies contrast once the lips separate.
+    const outerEnd = outerTop[outerTop.length - 1];
+    const mouthWidth = Math.hypot(outerEnd.x - outerTop[0].x, outerEnd.y - outerTop[0].y);
+    const opening = Math.hypot(innerTop[5].x - innerBottom[5].x, innerTop[5].y - innerBottom[5].y);
+    const creaseStrength = bounded(1 - opening / Math.max(0.001, mouthWidth * 0.10), 0, 1);
+    if (!creaseStrength) return;
     ctx.save();
     ctx.clip(mouthShape);
     ctx.strokeStyle = bud ? '#3f2537' : '#8c2c40';
     ctx.lineWidth = 0.012;
     ctx.lineCap = 'round';
-    ctx.globalAlpha *= 0.66;
+    ctx.globalAlpha *= 0.66 * creaseStrength;
     const crease = new Path2D();
     crease.moveTo(innerTop[0].x, innerTop[0].y);
     lipArc(crease, innerTop);
@@ -544,12 +565,18 @@
         paintEye(layer, side * 0.5, side, style, turn, size, eye);
         if (eye) paintLash(layer, eye, style, size);
       }
-      if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
-      else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
+      const mouthOpacity = bounded(sizes?.mouthOpacity ?? 1, 0, 1);
+      if (mouthOpacity > 0) {
+        layer.save();
+        layer.globalAlpha *= mouthOpacity;
+        if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
+        else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
+        layer.restore();
+      }
       paintNose(layer, localNose, style, sizeFactor(sizes?.nose), mesh?.nose, light);
       layer.restore();
     }, source, overlayOnly);
   }
 
-  window.ClownPaint = { draw };
+  window.ClownPaint = { draw, lipIndices: [...new Set(lipContours.flat())] };
 })();
