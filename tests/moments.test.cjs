@@ -52,6 +52,11 @@ test('saved pins use the original uneven frame delays and return to the exact fr
     assert.equal(pins[0].attributes['aria-label'],'Edit at 0:00.4, frame 3');
     pins[0].dispatchEvent(new Event('click'));
     assert.equal(await picked,2);
+    assert.equal(pins[0].attributes['aria-current'],'step');
+    rail.readout(3);
+    assert.equal(pins[0].attributes['aria-current'],'false');
+    assert.equal(pins[1].attributes['aria-current'],'step');
+    rail.readout(2);
     assert.equal(node('moment-time').value,'0:00.4 / 0:00.6');
     assert.equal(node('moment-position').attributes['aria-valuetext'],'0:00.4, frame 3');
   } finally { rail.close(); }

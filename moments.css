@@ -14,6 +14,7 @@
 #moment-pins { position: absolute; inset: 0 3px; z-index: 1; pointer-events: none; }
 #moment-pins button { position: absolute; bottom: 0; width: 20px; height: 16px; padding: 0; transform: translateX(-50%); background: transparent; border: 0; cursor: pointer; pointer-events: auto; }
 #moment-pins button::after { content: ''; display: block; margin: auto; width: 6px; height: 6px; background: #fff9e9; border: 1px solid #782c20; transform: rotate(45deg); }
+#moment-pins button[aria-current="step"]::after { width: 8px; height: 8px; background: var(--red); border-color: #fff9e9; }
 #moment-pins button:focus-visible { outline: 2px solid white; outline-offset: -2px; }
 #moment-hint { font-size: .8rem; color: var(--muted); }
 #moment-add, #moment-revert { white-space: nowrap; padding: 4px 6px; }

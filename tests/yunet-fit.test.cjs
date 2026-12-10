@@ -46,7 +46,7 @@ function setup({search='?yunet=1', eyeInk=true, secondEye=false, painted=[], den
   return {calls,picture,api:window.ClownPhoto};
 }
 
-test('YuNet is opt-in and runs only on discovery frames with no existing fit', async () => {
+test('YuNet is opt-in and skips confident fits and blank intermediate frames', async () => {
   for (const search of ['', '?yunet=0']) {
     const {calls,picture,api} = setup({search});
     assert.equal((await api.animationFaces(picture,undefined,{search:true})).length,0);
@@ -147,4 +147,38 @@ test('a stalled optional model yields the ordinary empty result at the deadline'
   assert.equal(signal.aborted,true);
   assert.equal((await api.animationFaces(picture,undefined,{search:true})).length,0);
   assert.equal(calls.yuNet,1);
+});
+
+test('a second opinion can fade a far eye without shifting a single anchor', async () => {
+  const anchors={leftEye:point(89,60),rightEye:point(99,60),nose:point(108,79),mouth:point(98,100)};
+  const sparse={anchors,inferred:true,confidence:.98};
+  const hit={...proposal,eyes:[point(90,60),point(101,60)],nose:point(108,78),
+    mouthCorners:[point(95,99),point(103,99)]};
+  for (const search of [true,false]) {
+    const {api,calls,picture}=setup({painted:[sparse],detect:async()=>[hit]});
+    const [face]=await api.animationFaces(picture,undefined,{search});
+    assert.equal(calls.yuNet,1);
+    assert.equal(calls.crops,0);
+    assert.equal(face.anchors,anchors);
+    assert.equal(face.rightEyeOpacity,0);
+    assert.equal(face.leftEyeOpacity,undefined);
+    assert.equal(face.noseOpacity,undefined);
+    assert.equal(face.mouthOpacity,undefined);
+  }
+  const overlapping=setup({painted:[sparse,{...sparse}],detect:async()=>[hit]});
+  const group=await overlapping.api.animationFaces(overlapping.picture,undefined,{search:true});
+  assert.ok(group.every(f=>f.rightEyeOpacity===undefined));
+  const moderate={...hit,eyes:[point(89,60),point(104,60)]};
+  const test=setup({painted:[sparse],detect:async()=>[moderate]});
+  const [moderated]=await test.api.animationFaces(test.picture,undefined,{search:true});
+  assert.ok(moderated.rightEyeOpacity>0 && moderated.rightEyeOpacity<1);
+  for (const detect of [async()=>[],async()=>[{...hit,nose:point(82,79)}],async()=>[hit,hit],async()=>{throw Error('Unavailable')}]) {
+    const {api,picture}=setup({painted:[sparse],detect});
+    assert.equal((await api.animationFaces(picture,undefined,{search:true}))[0],sparse);
+  }
+  for (const recorded of [{...sparse,profile:true},{...sparse,inkEyes:[]},{...sparse,inferred:false}]) {
+    const {api,picture,calls}=setup({painted:[recorded],detect:async()=>[hit]});
+    assert.equal((await api.animationFaces(picture,undefined,{search:true}))[0],recorded);
+    assert.equal(calls.yuNet,0);
+  }
 });

@@ -683,20 +683,69 @@
       leftEyeOpacity:Number(key==='leftEye'),rightEyeOpacity:Number(key==='rightEye'),noseOpacity:0,mouthOpacity:0};
   }
 
-  async function yuNetFaces(source, frame, denseReady, signal) {
-    if (!yuNetTrial || performance.now() < yuNetRetryAfter) return [];
+  // Only question a sparse fit when the two eye marks nearly overlap and the
+  // nose projects to one side. Separate eye sockets on a 478-point mesh and
+  // measured ink outlines are better visibility evidence.
+  function sparseTurn(anchors) {
+    const {leftEye,rightEye,nose,mouth} = anchors;
+    const dx=rightEye.x-leftEye.x, dy=rightEye.y-leftEye.y, span=Math.hypot(dx,dy);
+    if (span < 2) return null;
+    const midX=(leftEye.x+rightEye.x)/2, midY=(leftEye.y+rightEye.y)/2;
+    const depth=((mouth.y-midY)*dx-(mouth.x-midX)*dy)/span;
+    const yaw=((nose.x-midX)*dx+(nose.y-midY)*dy)/(span*span);
+    if (depth <= 0 || span/depth >= .46 || Math.abs(yaw) < .55) return null;
+    return {near:yaw>0?'leftEye':'rightEye', far:yaw>0?'rightEye':'leftEye', ratio:span/depth};
+  }
+
+  function confirmEyeVisibility(faces, turns, hits) {
+    const guides=hits.map(hit=>({guide:yuNetGuide(hit),box:hit?.box})).filter(({guide})=>guide);
+    return faces.map((face,i)=>{
+      const turn=turns[i];
+      if (!turn) return face;
+      const a=face.anchors, distance=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y);
+      const matches=[];
+      for (const {guide,box} of guides) {
+        const b=guide.anchors, other=sparseTurn(b);
+        if (!other || distance(a.nose,b.nose)>.16*box.height || distance(a.mouth,b.mouth)>.14*box.height ||
+            distance(a[turn.near],b[other.near])>.12*box.height) continue;
+        const near=a[turn.near], far=a[turn.far], nearB=b[other.near], farB=b[other.far];
+        const cos=((far.x-near.x)*(farB.x-nearB.x)+(far.y-near.y)*(farB.y-nearB.y)) /
+          (distance(far,near)*distance(farB,nearB));
+        if (cos<=.8) continue;
+        // Do not borrow the turn of a second, overlapping face in a group.
+        const ambiguous=faces.some((neighbor,j)=>j!==i &&
+          distance(neighbor.anchors.nose,b.nose) <= distance(a.nose,b.nose)+.05*box.height &&
+          distance(neighbor.anchors.mouth,b.mouth) <= distance(a.mouth,b.mouth)+.05*box.height);
+        if (!ambiguous) matches.push(other);
+      }
+      if (matches.length!==1) return face;
+      // A three-quarter face may still show both eyes. Taper only the far
+      // paint with the less extreme of the two measurements. The four user
+      // controls and this face's original nose/lip geometry stay authoritative.
+      const ratio=Math.max(turn.ratio,matches[0].ratio);
+      return {...face,[turn.far+'Opacity']:Math.min(1,Math.max(0,(ratio-.34)/.12))};
+    });
+  }
+
+  async function yuNetFaces(source, frame, denseReady, signal, existing=[]) {
+    if (!yuNetTrial || performance.now() < yuNetRetryAfter) return existing;
+    const turns=existing.map(face=>face.inferred && !face.profile && !face.inkEyes && !face.inkLips &&
+      face.confidence >= .85 && (face.leftEyeOpacity??1)===1 && (face.rightEyeOpacity??1)===1
+      ? sparseTurn(face.anchors) : null);
+    if (existing.length && !turns.some(Boolean)) return existing;
     signal?.throwIfAborted();
     const request = new AbortController();
     const stop = () => request.abort();
     signal?.addEventListener('abort',stop,{once:true});
     const deadline = setTimeout(stop,2500);
-    const stopped = new Promise(resolve => request.signal.addEventListener('abort',() => resolve([]),{once:true}));
+    const stopped = new Promise(resolve => request.signal.addEventListener('abort',() => resolve(existing),{once:true}));
     async function recover() {
       const detector = await loadYuNet();
       request.signal.throwIfAborted();
       if (!detector) throw Error('YuNet unavailable');
       const hits = await detector.detect(source,request.signal);
       request.signal.throwIfAborted();
+      if (existing.length) return confirmEyeVisibility(existing,turns,hits);
       const found = [];
       let mean;
       for (const hit of hits.slice(0,8)) {
@@ -724,6 +773,7 @@
           }
         }
         if (!face) {
+          frame ||= animationPixels(source);
           mean ||= brightnessReader(frame.image);
           face = yuNetSparse(guide,frame,mean,hit.box);
         }
@@ -742,7 +792,7 @@
     } catch {
       signal?.throwIfAborted();
       yuNetRetryAfter = performance.now()+30000;
-      return [];
+      return existing;
     } finally {
       clearTimeout(deadline);
       signal?.removeEventListener('abort',stop);
@@ -787,7 +837,7 @@
     }
     let drawn=window.ClownDrawing.fit(frame,faces);
     if (!drawn.length && denseReady && search) drawn=await reflectedProfiles(canvas,signal);
-    return !drawn.length && search && yuNetTrial ? yuNetFaces(canvas,frame,denseReady,signal) : drawn;
+    return yuNetTrial && (search || drawn.length) ? yuNetFaces(canvas,frame,denseReady,signal,drawn) : drawn;
   }
 
   async function fit(canvas, probe = false, signal) {
@@ -837,7 +887,7 @@
       }
       if (pixels) faces=window.ClownDrawing.fit(pixels,faces);
       if (!faces.length && !probe && denseReady) faces=await reflectedProfiles(canvas,signal);
-      if (!faces.length && !probe && yuNetTrial) faces=await yuNetFaces(canvas,pixels || animationPixels(canvas),denseReady,signal);
+      if (!probe && yuNetTrial) faces=await yuNetFaces(canvas,pixels,denseReady,signal,faces);
       if (faces.length) {
         const anchors=faces[0].anchors;
         return {faces,anchors,sizes:measureSizes(canvas,anchors),estimated:true,detected:true};

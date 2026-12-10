@@ -63,7 +63,7 @@ function createRenderer() {
     },
     ClownPhoto:{async animationFaces(canvas) { calls++; return canvas.people; }},
     ClownPaint:{draw(ctx, points, look, intensity, sizes, geometry) {
-      drawn.push({points,look,nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
+      drawn.push({points,look, mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
         eyes:[sizes.leftEyeOpacity,sizes.rightEyeOpacity],profile:sizes.profile,profileSpan:sizes.profileSpan,profileCheek:sizes.profileCheek,geometry});
     }}
   };
@@ -161,7 +161,7 @@ test('isolated sparse frontal readings keep the established visible eye',async (
   assert.deepEqual(result.frames.map(f => f[0].eyes),[[0,1],[0,1],[0,1],[0,1],[0,1],[0,1],[1,1]]);
 });
 
-test('late corrections follow one wearer, supersede only that wearer, and end at a cut', async () => {
+test('corrections travel both ways and interpolate only on the matching wearer', async () => {
   const engine = createRenderer();
   const frames = [[alice],[alice,bob],[aliceMoving,bob],[aliceMoving,bob],[aliceMoving,bob],[aliceMoving,bob]];
   const source = timeline(frames.map((people,i) => frame(i === 5 ? 200 : 20,people)));
@@ -179,8 +179,8 @@ test('late corrections follow one wearer, supersede only that wearer, and end at
     return find(result).points.mouth.y-find(base).points.mouth.y;
   };
   assert.deepEqual(result.frames.map(f => f.length),base.frames.map(f => f.length));
-  assert.deepEqual([0,1,2,3,4,5].map(i=>displacement(i,'poster look')),[0,0,4,4,4,0]);
-  assert.deepEqual([1,2,3,4,5].map(i=>displacement(i,'new arrival')),[2,2,-1,-1,0]);
+  assert.deepEqual([0,1,2,3,4,5].map(i=>displacement(i,'poster look')),[4,4,4,4,4,0]);
+  assert.deepEqual([1,2,3,4,5].map(i=>displacement(i,'new arrival')),[2,.5,-1,-1,0]);
   const records = [...engine.facesAt(source,2)];
   assert.equal(records.find(f=>f.slot === 0).subjectIndex,0);
   assert.equal(records.find(f=>f.slot === 1).subjectIndex,undefined);
@@ -195,7 +195,7 @@ test('a manually added drawing follows texture, disappears at the cut, and stays
   frames[1].people = [alice];
   frames[2].people = [alice];
   const source = timeline(frames);
-  const edit = {frameIndex:1,added:true,guideAnchors:bob.anchors,anchors:bob.anchors};
+  const edit = {frameIndex:2,added:true,guideAnchors:bob.anchors,anchors:bob.anchors};
   const config = {momentEdits:[edit]};
   const result = await engine.render(source,[subject(alice.anchors)],config);
   assert.deepEqual(result.frames.map(frame=>frame.length),[1,2,2,0]);
@@ -234,7 +234,7 @@ test('a verified camera zoom carries the edit until the picture actually changes
   const guide = inputs[1].people[0].anchors;
   const edit = {frameIndex:1,guideAnchors:guide,anchors:{...guide,mouth:{x:guide.mouth.x,y:guide.mouth.y+2}}};
   const {frames} = await engine.render(source,[subject(guide)],{momentEdits:[edit]});
-  assert.equal(engine.placementsAt(source,0).length,0);
+  assert.equal(engine.placementsAt(source,0).length,1);
   assert.equal(engine.placementsAt(source,1).length,1);
   assert.equal(engine.placementsAt(source,2).length,1);
   assert.equal(engine.placementsAt(source,3).length,0);
@@ -253,4 +253,61 @@ test('a lost partial track cannot steal the continuing face when its texture rea
   const result = await engine.render(timeline(frames),[subject(continuing.anchors)]);
   assert.deepEqual(result.frames.map(people=>people.length),[2,1,1]);
   assert.equal(result.frames[2][0].look,'poster look');
+});
+
+test('pinning two fits preserves their points and sizes and shows the correction on a returning shot', async () => {
+  const engine = createRenderer();
+  const seen = frame(24,[alice]);
+  const source = timeline([seen,seen,seen,seen,seen,frame(225),seen]);
+  const s = [subject(alice.anchors)];
+  const pin = (frameIndex, dy, mouthSize) => ({
+    frameIndex, editId:frameIndex+1, subjectIndex:0,
+    guideAnchors:alice.anchors,
+    anchors:{...alice.anchors,mouth:{x:alice.anchors.mouth.x,y:alice.anchors.mouth.y+dy}},
+    baseSizes:{mouth:1}, adjustments:{mouth:mouthSize}
+  });
+  const a=pin(1,3,1.5), b=pin(3,-2,.7);
+  const saved=JSON.stringify([a,b]);
+  const one=await engine.render(source,s,{momentEdits:[a]});
+  for (const i of [0,1,2,3,4,6]) {
+    assert.equal(one.frames[i][0].mouthSize,1.5,'size from a single correction on frame '+i);
+    assert.equal(one.frames[i][0].points.mouth.y,a.anchors.mouth.y);
+  }
+  const two=await engine.render(source,s,{momentEdits:[b,a]});
+  assert.deepEqual(two.frames[1],one.frames[1],'the first manually edited frame stays identical');
+  assert.equal(two.frames[3][0].points.mouth.y,b.anchors.mouth.y);
+  assert.equal(two.frames[3][0].mouthSize,.7);
+  assert.ok(two.frames[2][0].mouthSize>.7 && two.frames[2][0].mouthSize<1.5);
+  assert.equal(two.frames[5].length,0,'no paint on the blank cut');
+  assert.equal(JSON.stringify([a,b]),saved,'rendering cannot mutate the stored observations');
+});
+
+test('a verified return carries the fit across similar poses in the whole returning shot', async () => {
+  const engine=createRenderer();
+  const shot=[20,30,40,50].map(background => frame(background,[alice]));
+  const lookalike={...alice,anchors:bob.anchors};
+  const source=timeline([...shot,frame(220),...shot,frame(220),frame(20,[alice,lookalike])]);
+  const pin={frameIndex:0,subjectIndex:0,guideAnchors:alice.anchors,anchors:alice.anchors,
+    adjustments:{nose:1.4}};
+  const {frames}=await engine.render(source,[subject(alice.anchors)],{momentEdits:[pin]});
+  for (const i of [0,1,2,3,5,6,7,8]) assert.equal(frames[i][0].noseSize,1.4,'continuous frame '+i);
+  for (const i of [4,9]) assert.equal(frames[i].length,0);
+  assert.ok(frames[10].every(face=>face.noseSize!==1.4),'ambiguous lookalikes get no propagated fit');
+});
+
+test('an exact pin keeps its geometry and visible paint when a new export measures the face differently', async () => {
+  const renderer = createRenderer();
+  const source = timeline([frame(20,[alice]),frame(20,[alice]),frame(20,[alice])]);
+  const sideGuide = {...alice.anchors, rightEye:alice.anchors.leftEye};
+  const savedFace = {inferred:true,profile:true};
+  const pin = {frameIndex:1, guideAnchors:sideGuide, subjectIndex:0,
+    anchors:{...sideGuide, mouth:{x:35,y:33},nose:{x:33,y:32}},
+    profile:true,leftEyeOpacity:1,rightEyeOpacity:0,noseOpacity:1,mouthOpacity:0,geometry:savedFace};
+  const {frames} = await renderer.render(source,[subject(alice.anchors)],{momentEdits:[pin]});
+  const fixed = frames[1][0];
+  assert.deepEqual(fixed.points,pin.anchors);
+  assert.deepEqual(fixed.eyes,[1,0]);
+  assert.equal(fixed.mouth,0);
+  assert.equal(fixed.geometry,savedFace);
+  assert.deepEqual(frames[2][0].eyes,[1,1]);
 });

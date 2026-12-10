@@ -18,12 +18,16 @@
   window.ClownMoments = function open(source, start, onSeek, onBusy, onError) {
     const rail = el('moment-position'), thumbs = el('moment-thumbs');
     const lifetime = new AbortController();
-    let request, timer;
+    let request, timer, selectedIndex = start;
+    const pinButtons = new Map();
     const times = [0];
     for (const delay of source.delays) times.push(times.at(-1) + Math.max(0,delay));
     const last = source.frameCount-1;
     rail.max = last;
     function readout(index) {
+      pinButtons.get(selectedIndex)?.setAttribute('aria-current','false');
+      selectedIndex = index;
+      pinButtons.get(index)?.setAttribute('aria-current','step');
       rail.value = index;
       el('moment-time').value = clock(times[index]) + ' / ' + clock(times.at(-1));
       rail.setAttribute('aria-valuetext',clock(times[index]) + ', frame ' + (index+1));
@@ -78,6 +82,7 @@
     return {
       select, readout,
       pins(edits) {
+        pinButtons.clear();
         const fragment = document.createDocumentFragment();
         for (const index of [...new Set(edits.map(edit=>edit.frameIndex))].sort((a,b)=>a-b)) {
           const pin=document.createElement('button');
@@ -85,6 +90,8 @@
           const label = 'Edit at ' + clock(times[index]) + ', frame ' + (index+1);
           pin.title = label;
           pin.setAttribute('aria-label',label);
+          pin.setAttribute('aria-current',index === selectedIndex ? 'step' : 'false');
+          pinButtons.set(index,pin);
           pin.addEventListener('click', () => { rail.focus({preventScroll:true}); select(index,true); });
           pin.style.left=100*index/last+'%';
           fragment.append(pin);

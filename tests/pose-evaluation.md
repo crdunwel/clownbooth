@@ -35,7 +35,7 @@ The supplied development GIF has 185 frames. The new fit traces the exposed lips
 
 ## Compact YuNet trial
 
-The [trial editor](https://clownbooth.com/?yunet=1) tries YuNet when the existing face, profile, and drawing fitters return no faces. It uses the proposed box to try the 478-point mesh again. When the mesh is inconclusive on a steep profile, an eye needs local image contrast before it receives paint. A frame where the original fitters already recognized someone takes the original path, even if another face is missing.
+The [trial editor](https://clownbooth.com/?yunet=1) tries YuNet when the existing face, profile, and drawing fitters return no faces. It uses the proposed box to try the 478-point mesh again. When the mesh is inconclusive on a steep profile, an eye needs local image contrast before it receives paint. The original trial only considered frames where all fitters missed. The current trial can also check an existing sparse fit when both eye marks nearly overlap and the nose projects sideways. It tapers the far eye when an independent, unambiguous YuNet fit agrees. Measured illustration contours and full mesh fits bypass this check.
 
 The four lazily fetched files total 67,375 bytes (65.8 KiB) as built, including the worker, loader, WebAssembly and weights. Compressing each file locally gave 58.1 KiB with gzip level 9 and 57.3 KiB with Brotli quality 6. The shared studio JavaScript grew by 1.4 KiB gzipped. The earlier general ONNX runtime's WebAssembly file alone measured 10.73 MiB raw, 2.84 MiB gzipped and 2.14 MiB with Brotli. These are transfer-size estimates. The offline HTML embeds its assets.
 
@@ -54,6 +54,8 @@ All four newly recovered level-head profiles had the painted eye's anchor within
 On a constructed 2.7-second sequence containing moving profiles and cuts to blank frames, we compared the painted output frame by frame. GIF coverage rose from 13/18 to 18/18 face frames. The visible eye was within 12% of the face width on 17/18 trial frames, up from 13/18. Both versions kept all nine blank frames clear. In MP4 export, coverage rose from 22/43 to 43/43 face frames. One blank frame had stray paint in the original export and none in the trial. The exported H.264 video and AAC audio both ran 2.7 seconds. Repeated frames of the same two subjects measure continuity on this clip.
 
 We also exported the supplied 185-frame illustrated GIF with the same styles in both editors, forcing Classic on the three frames around the reported smile. The two decoded GIFs had identical pixels on all 185 frames, including the mouth. Frame delays and loop count matched. YuNet provides no lip correction where the illustration fitter already found a face.
+
+For the follow-up visibility check, we uploaded the same 208 inputs in Chromium and compared against the original YuNet trial. The far-eye opacity changed on three steep profiles. All four guides on those faces stayed at the same coordinates and the other 205 canvases were pixel-identical. The 185-frame cartoon GIF also remained identical when exported without manual edits.
 
 To compare locally, run the pose evaluator once with each command below and repeat with the optional `--yunet` flag.
 

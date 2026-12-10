@@ -349,7 +349,7 @@
     <section id="clip-moments" hidden aria-label="Animation moments">
       <div class="moment-heading"><label for="moment-position">Choose a moment</label><output id="moment-time" for="moment-position"></output></div>
       <div class="moment-track">
-        <div id="moment-thumbs" aria-hidden="true"></div><div id="moment-pins" role="group" aria-label="Saved moments"></div>
+        <div id="moment-thumbs" aria-hidden="true"></div><div id="moment-pins" role="group" aria-label="Pinned frames"></div>
         <input id="moment-position" type="range" min="0" max="1" step="1" value="0" aria-describedby="moment-hint">
       </div>
       <div class="moment-actions"><span id="moment-hint" role="status"></span><button type="button" class="text-button" id="moment-add">+ Add face</button></div>
@@ -394,7 +394,7 @@
     </div>
     <div id="fit-tools" hidden>
       <label id="moment-look-label" hidden>Look <select id="moment-look"><option value="">Match main look</option></select></label>
-      <button type="button" class="text-button" id="moment-revert" hidden>Remove this edit</button>
+      <button type="button" class="text-button" id="moment-revert" hidden>Remove pin</button>
       <div id="tools-zoom"></div>
       <div id="fit-rotation" role="group" aria-label="Extra rotation">
         <span>Rotate</span>

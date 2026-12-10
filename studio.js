@@ -111,16 +111,25 @@
       window.ClownBodyArt.draw(ctx, current.bodyPose, wearer.look, wearer.intensity / 100);
     }
     const pending = canvas === fitPhoto ? newFace : null;
-    const posterEdits = canvas === photo && after && current.useFacePaint && current.momentEdits?.filter(edit =>
-      edit.frameIndex === (current.animation.fitFrameIndex || 0) &&
-      (current.modeOverride !== false || edit.subjectIndex === current.faces.indexOf(activeFace)));
-    if (anchors || pending || scene || posterEdits?.length) {
+    const showEditedPoster = canvas === photo && after && current.useFacePaint && current.momentEdits?.length;
+    let editedPoster;
+    if (showEditedPoster) {
+      const index = current.animation.fitFrameIndex || 0;
+      const subject = current.faces.indexOf(activeFace);
+      const inView = entry => current.modeOverride !== false || entry.subjectIndex === subject;
+      const faces = facesInView().map(face => ({...face,subjectIndex:current.faces.indexOf(face)}));
+      const pins = current.momentEdits.filter(edit => edit.frameIndex === index && inView(edit));
+      // Only reuse a completed render for this edit list and this solo/group selection.
+      const cached = current.posterFit;
+      const placements = cached?.edits === current.momentEdits && cached.mode === current.modeOverride &&
+        (current.modeOverride !== false || cached.subject === subject) ? cached.placements : [];
+      editedPoster = applyMomentPlacements(faces,placements,pins);
+    }
+    if (anchors || pending || scene || editedPoster) {
       // Keep the already-painted people visible while the new face is being marked.
       const subject = pending || scene?.face || activeFace;
       const faces = scene ? scene.faces.filter(face => face.detected || face.manuallyPlaced) :
-        posterEdits?.length ? mergeMomentEdits(facesInView().map(face =>
-          ({...face,subjectIndex:current.faces.indexOf(face)})),posterEdits) :
-        pending && !hasFaceFit() ? [] : [...facesInView()];
+        editedPoster || (pending && !hasFaceFit() ? [] : [...facesInView()]);
       if (pending && anchors) faces.push(pending);
       for (let i = faces.length - 1; i >= 0; i--) {
         const face = faces[i];
@@ -340,6 +349,12 @@
         job.blob = blob;
         job.url = URL.createObjectURL(blob);
         gifPreview.alt = print.getAttribute('aria-label');
+        if (after && current.momentEdits?.length) {
+          current.posterFit = {edits:current.momentEdits, mode:current.modeOverride,
+            subject:current.faces.indexOf(activeFace),
+            placements:window.ClownGifRender.placementsAt(current.animation,current.animation.fitFrameIndex || 0) || []};
+          queueDraw();
+        }
       } catch (error) {
         if (gifJob !== job) return;
         job.failed = true;
@@ -938,13 +953,13 @@
     // Four newly marked features supersede any automatic profile occlusion.
     replaceProfile = Boolean((newFace || moment?.face || activeFace).profile);
     draftBaseSizes = window.ClownPhoto.measureSizes(moment?.source || current.source, anchors);
-    if (moment) moment.dirty = true;
+    markMomentDirty();
     startRefining(anchors);
   }
 
   const handles = window.ClownDragPoints(el('fit-handles'), fitPhoto, (feature, point) => {
     if (!draftAnchors || moment?.loading) return;
-    if (moment) moment.dirty = true;
+    markMomentDirty();
     if (feature === 'nose' && draftRotation) {
       // Rebase around the moved pivot, holding the other three marks still.
       const displayed = { ...turnAnchors(draftAnchors, draftRotation), nose: point };
@@ -984,7 +999,7 @@
   sizeFeature.addEventListener('change', () => chooseSizeFeature(sizeFeature.value));
   sizeSlider.addEventListener('input', () => {
     if (moment?.loading) return;
-    if (moment) moment.dirty = true;
+    markMomentDirty();
     draftAdjustments[sizeFeature.value] = sizeSlider.valueAsNumber / 100;
     chooseSizeFeature(sizeFeature.value);
     queueFitDraw();
@@ -1029,7 +1044,7 @@
 
   function setRotation(degrees) {
     if (!draftAnchors || moment?.loading) return;
-    if (moment && degrees !== draftRotation) moment.dirty = true;
+    if (degrees !== draftRotation) markMomentDirty();
     draftRotation = degrees % 360;
     if (draftRotation > 180) draftRotation -= 360;
     if (draftRotation < -180) draftRotation += 360;
@@ -1164,7 +1179,7 @@
     draftBaseSizes = window.ClownPhoto.measureSizes(source, anchors);
     newFace = createFace(result || {anchors}, 0, Boolean(result), draftBaseSizes);
     if (moment) {
-      moment.dirty = true;
+      markMomentDirty();
       newFace.added = true;
       if (current.modeOverride === false) newFace.subjectIndex = current.faces.indexOf(activeFace);
     }
@@ -1190,13 +1205,29 @@
     return visible;
   }
 
+  function momentPins(session) {
+    if (session.portrait.modeOverride !== false) return session.edits;
+    if (session.allPins !== session.edits) {
+      session.allPins = session.edits;
+      session.soloPins = session.edits.filter(pin => pin.subjectIndex === session.initialSubject);
+    }
+    return session.soloPins;
+  }
+
+  function markMomentDirty() {
+    if (!moment || moment.dirty) return;
+    moment.dirty = true;
+    moment.rail.pins([...momentPins(moment), {frameIndex:moment.index}]);
+    el('moment-hint').textContent = 'Pinned here. Similar frames follow this fit.';
+  }
+
   function stashMoment() {
     if (!moment || !moment.dirty || !draftAnchors) return;
     const face = newFace || moment.face;
     if (!face) return;
-    const guide = newFace && !face.detected && !face.added ? draftAnchors : face.guideAnchors;
+    const guide = newFace && !face.detected ? draftAnchors : face.guideAnchors;
     const edit = {
-      editId:face.editId || ++moment.nextId, frameIndex:moment.index, guideAnchors:guide,
+      editId:face.editId || ++moment.nextId, frameIndex:moment.index, slot:face.slot, guideAnchors:guide,
       anchors:{...draftAnchors}, rotation:draftRotation, baseSizes:draftBaseSizes,
       adjustments:{...draftAdjustments}, ...(face.customLook ? {look:face.customLook} : {}),
       subjectIndex:face.subjectIndex ?? (current.modeOverride === false ? moment.initialSubject : undefined),
@@ -1208,15 +1239,14 @@
       edit.geometry = window.ClownMesh.referenceFace();
     }
     const at = moment.edits.findIndex(entry => entry.editId === edit.editId);
-    if (at < 0) moment.edits.push(edit);
-    else moment.edits[at] = edit;
+    moment.edits = at < 0 ? [...moment.edits,edit] : moment.edits.map((old,i) => i === at ? edit : old);
     Object.assign(face,edit,{manuallyPlaced:true});
     if (newFace) moment.faces.push(face);
     moment.face = face;
     moment.changed = true;
     newFace = null;
     moment.dirty = false;
-    moment.rail.pins(moment.edits);
+    moment.rail.pins(momentPins(moment));
   }
 
   function showMomentTargets() {
@@ -1266,9 +1296,13 @@
     }
     draftBaseSizes = face.baseSizes;
     draftAdjustments = {...face.adjustments};
+    const feature = moment.sizeFeature || 'all';
     startRefining(face.anchors,face.rotation);
-    el('moment-hint').textContent = moment.faces.length > 1 ?
-      'Tap a face to edit it from here in this shot.' : 'Edits follow this face from here in this shot.';
+    if (!sizeFeature.querySelector('[value="' + feature + '"]').disabled) chooseSizeFeature(feature);
+    el('moment-hint').textContent = face.editId ? 'Pinned here. Similar frames follow this fit.' :
+      face.propagated ? 'Following a pin. Adjust to pin this frame too.' :
+      moment.faces.length > 1 ? 'Choose a face. Your edits follow it in similar frames.' :
+      'Adjust once. The fit follows this face in similar frames.';
     showMomentTargets();
   }
 
@@ -1289,27 +1323,38 @@
     });
   }
 
-  function displayMoment(session,index,canvas,faces,keyboard) {
-    const selected = session.face?.subjectIndex ?? session.initialSubject;
-    const edits = session.edits.filter(entry => entry.frameIndex === index);
-    // The renderer knows exactly which earlier corrections survived to this frame.
-    // Carry their shape into the editor but give a new edit here its own start time.
-    for (const tracked of window.ClownGifRender.placementsAt(current.animation,index) || []) {
-      const previous = session.edits.find(edit => edit.editId === tracked.edit.editId);
-      if (!previous || previous.frameIndex >= index) continue;
-      const wearer = current.faces[tracked.subjectIndex];
-      const at = tracked.slot < 0 ? -1 : faces.findIndex(f => (f.slot ?? f.subjectIndex) === tracked.slot);
-      const raw = faces[at];
-      const face = {...previous,...raw, subjectIndex:tracked.subjectIndex, editId:undefined,
-        anchors:window.ClownGifRender.fitPoints(tracked.basis,previous.anchors,tracked.anatomy,0),
-        guideAnchors:tracked.anatomy, adjustments:previous.adjustments, baseSizes:previous.baseSizes,
-        rotation:previous.rotation, manuallyPlaced:true, customLook:previous.look, look:wearer?.look || previous.look || activeFace.look,
-        intensity:wearer?.intensity ?? previous.intensity ?? activeFace.intensity};
-      if (previous.replaceProfile) Object.assign(face,featureVisibility({}),{geometry:window.ClownMesh.referenceFace()});
-      if (at < 0) faces.push(face);
-      else faces[at] = face;
+  function applyMomentPlacements(faces, placements, pins) {
+    const visible = faces.filter(face => face.detected || face.manuallyPlaced);
+    const applied = new Set();
+    for (const {edit,slot,subjectIndex,basis,anatomy,exact} of placements) {
+      const pin = exact && pins.find(pin => pin.editId === edit.editId);
+      const fit = pin || edit;
+      const at = slot < 0 ? -1 : visible.findIndex(face => (face.slot ?? face.subjectIndex) === slot);
+      const raw = visible[at];
+      const wearer = current.faces[subjectIndex];
+      const face = {...fit, ...raw, slot, subjectIndex, editId:pin?.editId, propagated:!pin,
+        guideAnchors:pin ? pin.guideAnchors : anatomy,
+        anchors:pin ? pin.anchors : window.ClownGifRender.fitPoints(basis,fit.anchors,anatomy,0),
+        adjustments:fit.adjustments, baseSizes:fit.baseSizes, rotation:fit.rotation, added:fit.added,
+        replaceProfile:fit.replaceProfile, manuallyPlaced:true, customLook:fit.look,
+        look:wearer?.look || fit.look || activeFace.look,
+        intensity:wearer?.intensity ?? fit.intensity ?? activeFace.intensity};
+      if (pin) {
+        Object.assign(face,featureVisibility(pin),{geometry:pin.geometry});
+        applied.add(pin.editId);
+      }
+      if (fit.replaceProfile) Object.assign(face,featureVisibility({}),{geometry:window.ClownMesh.referenceFace()});
+      if (at < 0) visible.push(face);
+      else visible[at] = face;
     }
-    const visible = mergeMomentEdits(faces,edits);
+    return mergeMomentEdits(visible,pins.filter(pin => !applied.has(pin.editId)));
+  }
+
+  function displayMoment(session,index,canvas,faces,keyboard,placements = []) {
+    const previousFace = session.face;
+    const selected = previousFace?.subjectIndex ?? session.initialSubject;
+    const edits = momentPins(session).filter(entry => entry.frameIndex === index);
+    const visible = applyMomentPlacements(faces,placements,edits);
     session.faces = current.modeOverride === false ? visible.filter(f => f.subjectIndex === session.initialSubject) : visible;
     session.source = canvas;
     session.index = index;
@@ -1317,9 +1362,9 @@
     fitDialog.classList.remove('moment-loading');
     el('moment-add').disabled = el('fit-apply').disabled = false;
     el('fit-surface').removeAttribute('aria-busy');
-    fitView.reset();
     const saved = current.lastMoment === index && session.faces.find(f => f.editId && f.editId === current.lastMomentFace);
-    chooseMomentFace(saved || session.faces.find(f => f.subjectIndex === selected) || session.faces[0],keyboard);
+    const sameSlot = previousFace?.slot >= 0 && session.faces.find(face => face.slot === previousFace.slot);
+    chooseMomentFace(saved || sameSlot || session.faces.find(f => f.subjectIndex === selected) || session.faces[0],keyboard);
     if (session.addRequested && session.faces.length) startFacePicker(keyboard);
     session.addRequested = false;
   }
@@ -1335,20 +1380,32 @@
     el('clip-moments').hidden = false;
     const rawByFrame = new Map();
     session.rail = window.ClownMoments(clip,reference,async (index,canvas,signal) => {
-      let faces;
-      if (index === reference) faces = poster();
+      let faces, placements = [];
+      const edits = momentPins(session);
+      if (edits.length) {
+        const resolved = await window.ClownGifRender.previewEdits(clip,index,edits,
+          portrait.faces,portrait.modeOverride !== false,signal);
+        signal.throwIfAborted();
+        faces = momentObservations(canvas,resolved.records);
+        placements = resolved.placements;
+      } else if (index === reference) faces = poster();
       else {
         let raw = window.ClownGifRender.facesAt(clip,index) ?? rawByFrame.get(index);
         if (!raw) {
-          raw = await window.ClownPhoto.animationFaces(canvas,signal,{search:true});
+          // A single-frame detection has no wearer identity. Keep registered
+          // people attached to their pins even before the first encode finishes.
+          raw = portrait.faces.some(face => face.detected || face.manuallyPlaced) || portrait.modeOverride === false
+            ? await window.ClownGifRender.trackedFacesAt(clip,index,portrait.faces,portrait.modeOverride !== false,signal)
+            : await window.ClownPhoto.animationFaces(canvas,signal,{search:true});
           signal.throwIfAborted();
           rawByFrame.set(index,raw);
         }
         faces = momentObservations(canvas,raw);
       }
       if (moment !== session || signal.aborted) return;
-      displayMoment(session,index,canvas,faces,false);
+      displayMoment(session,index,canvas,faces,false,placements);
     },() => {
+      if (session.face) session.sizeFeature = sizeFeature.value;
       stashMoment();
       stopTapSearch();
       session.loading = true;
@@ -1367,12 +1424,10 @@
       chooseMomentFace(session.face,keyboard);
       el('moment-hint').textContent = 'Couldn’t open that moment. Try another.';
     });
-    session.rail.pins(edits);
-    if (current.lastMoment != null && current.lastMoment !== reference) {
-      session.addRequested = false;
-      displayMoment(session,reference,portrait.source,poster(),keyboard);
-      session.addRequested = add;
-      session.rail.select(current.lastMoment,true);
+    session.rail.pins(momentPins(session));
+    if (momentPins(session).length || (current.lastMoment != null && current.lastMoment !== reference)) {
+      renderPortrait(fitPhoto,null);
+      session.rail.select(current.lastMoment ?? reference,true);
     } else displayMoment(session,reference,portrait.source,poster(),keyboard);
   }
 
@@ -1398,7 +1453,7 @@
     moment.edits = moment.edits.filter(edit => edit.editId !== face.editId);
     moment.changed = true;
     moment.dirty = false;
-    moment.rail.pins(moment.edits);
+    moment.rail.pins(momentPins(moment));
     moment.rail.select(moment.index,true);
   });
   for (const [value,label] of Object.entries(styles)) el('moment-look').add(new Option(label,value));
@@ -1408,7 +1463,7 @@
     face.customLook = el('moment-look').value;
     face.look = face.customLook || activeFace.look;
     sizeFeature.querySelector('[value="cheeks"]').disabled = face.look === 'pierrot';
-    moment.dirty = true;
+    markMomentDirty();
     queueFitDraw();
   });
 

@@ -8,13 +8,13 @@ For GIFs and short videos, the booth samples the clip for a placement frame and 
 
 Upload an MP4, MOV, or WebM that your browser can play, up to 15 seconds long. The makeup follows the face, even if it appears after the opening frame. Choose **Download video** or **Save video**, then **MP4 video** to keep the original sound, or **Animated GIF** for a silent loop. MP4 exports run at up to 24 frames per second and GIFs at up to 12. MP4 export requires a supported browser video encoder.
 
-For a GIF or video, open **Adjust placement** and scrub the filmstrip to a moment. Tap a face to move its four points or use **Add face** to mark someone the booth missed. A diamond marks each saved edit. The edit follows that face forward within the shot.
+For a GIF or video, open **Adjust placement** and scrub the filmstrip to a moment. Tap a face to move its four points or use **Add face** to mark someone the booth missed. Moving a point or resizing a feature pins the fit at that moment. The correction carries to similar views of the same face earlier and later in the clip. Add another pin wherever the fit needs to change. Tap a diamond to revisit an exact edit.
 
 On iPhone and iPad, open the image’s save options and choose **Save Image** or **Save Video** when offered. On Android, available photo apps depend on the installed share targets. The mobile preview also supports touching and holding the image or downloading the original file.
 
 [Open Clown Booth](https://clownbooth.com/)
 
-**Profile detection trial.** Open the same photo or clip in the [YuNet trial](https://clownbooth.com/?yunet=1) to compare the fit. When the booth finds no face, it can load a small on-device detector and try the face mesh again around a suggested region. On a steep profile it can paint just the visible eye if the image supports it. You can still adjust the four points. [Evaluation](tests/pose-evaluation.md#compact-yunet-trial)
+**Profile detection trial.** Open the same photo or clip in the [YuNet trial](https://clownbooth.com/?yunet=1) to compare the fit. When the booth finds no face, it can load a small on-device detector and retry the mesh around a suggested region. If a basic fit found both eyes almost on top of each other, the detector can also confirm the head turn and fade paint on the far eye. On a steep profile it can paint just the visible eye if the image supports it. You can still adjust the four points. [Evaluation](tests/pose-evaluation.md#compact-yunet-trial)
 
 ## Build
 
