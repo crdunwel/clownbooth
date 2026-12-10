@@ -393,6 +393,22 @@ test('a shallow turn in a four-point illustration can uncover one eye while keep
   assert.deepEqual(frames.map(f=>f[0].hidden),[['cheeks','leftEye'],['cheeks','leftEye'],['cheeks']]);
 });
 
+test('removal follows the verified eye even after the rest of the track leaves the picture', async () => {
+  const engine=createRenderer();
+  const heads=[35,32,27,23,19,15,11,7,3,-1,-5,-7,-8].map(x=>({anchors:anchors(x,29,18),speckled:true}));
+  const inputs=heads.map((head,i)=>{
+    const image=frame(20,[head,bob]);
+    if (i>4) image.people=[bob];
+    return image;
+  });
+  const source=timeline(inputs), faces=[subject(heads[0].anchors)];
+  const pin={frameIndex:2,slot:0,guideAnchors:heads[2].anchors,anchors:heads[2].anchors,removed:true};
+  const initial=await engine.render(source,faces);
+  assert.equal(initial.frames.at(-1).length,2,'the eye is still tracked at the edge');
+  const removed=await engine.render(source,faces,{momentEdits:[pin]});
+  for (const rows of removed.frames) assert.deepEqual(rows.map(f=>f.points.nose.x),[bob.anchors.nose.x]);
+});
+
 test('removing a manually added face also covers tracked copies and undo keeps its original placement', async () => {
   const engine=createRenderer(), inputs=[0,1,2,3].map(()=>frame(20,[alice,bob]));
   // The detector only sees Bob later. Before then his added pin creates the track.
