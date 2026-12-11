@@ -463,16 +463,16 @@
       const q=points[(i+1)%points.length];
       return area+p.x*q.y-p.y*q.x;
     },0)<0);
-    function exclude(points) {
-      const opening = new Path2D();
-      opening.rect(center.x-16,center.y-16,32,32);
-      trace(opening,points);
-      ctx.clip(opening,'evenodd');
-    }
-    if (profile && mesh) exclude(ring(mesh.lip[2],mesh.lip[3]));
+    if (profile && mesh) excludeRegion(ctx,center,ring(mesh.lip[2],mesh.lip[3]));
     for (const hole of holes || []) {
-      exclude(hole.map(p=>({x:center.x+p.x,y:center.y+p.y})));
+      excludeRegion(ctx,center,hole.map(p=>({x:center.x+p.x,y:center.y+p.y})));
     }
+  }
+  function excludeRegion(ctx, center, points) {
+    const opening = new Path2D();
+    opening.rect(center.x-16,center.y-16,32,32);
+    trace(opening,points);
+    ctx.clip(opening,'evenodd');
   }
   function bounded(value, low, high) { return Math.max(low, Math.min(high, value)); }
 
@@ -542,6 +542,23 @@
       const end = i === points.length - 2 ? next : { x: (p.x + next.x) / 2, y: (p.y + next.y) / 2 };
       path.quadraticCurveTo(p.x, p.y, end.x, end.y);
     }
+  }
+
+  function paintUpperLip(ctx, lip, style, size) {
+    const [outerTop,,innerTop] = lip;
+    const middle = i => ({x:(outerTop[i].x+innerTop[i].x)/2, y:(outerTop[i].y+innerTop[i].y)/2});
+    const center = middle(5);
+    const resize = p => ({x:center.x+(p.x-center.x)*size, y:center.y+(p.y-center.y)*size});
+    // Taper before the corners, where the projected upper edge can fold down the sides of the opening.
+    const first = resize(middle(1)), last = resize(middle(outerTop.length-2));
+    const upper = [first,...outerTop.slice(2,-2).map(resize),last];
+    const inner = [last,...innerTop.slice(2,-2).map(resize).reverse(),first];
+    const path = new Path2D();
+    path.moveTo(first.x,first.y);
+    lipArc(path,upper);
+    lipArc(path,inner);
+    path.closePath();
+    pigment(ctx,path,lipColors[style] || lipColors.classic);
   }
 
   function paintMeshMouth(ctx, mouth, style, size, lip) {
@@ -768,11 +785,22 @@
       const size = sizeFactor(sizes.mouth);
       reserve(mouthMatrix,localMouth,x*size,y*size);
     }
-    window.ClownMaterial.apply(ctx, paintArea, (layer, light) => {
+    window.ClownMaterial.apply(ctx, paintArea, (layer, light, readPixel) => {
+      let tongue, originalLip;
+      if (readPixel && mesh && !face.inferred && !inkLips) {
+        // Fit edits move the pigment, while the protected opening stays on the image.
+        originalLip = warped === face.mesh ? mesh.lip : lipContours.map(arc=>arc.map(i=>toFace(face.mesh[i])));
+        const toImage = p => ({x:center.x+dx*p.x-dy*p.y, y:center.y+dy*p.x+dx*p.y});
+        tongue = window.ClownTongueMask.detect(source,originalLip,toImage,readPixel,face.jawOpen);
+      }
       layer.save();
       layer.translate(center.x, center.y);
       layer.transform(dx, dy, -dy, dx, 0, 0);
       layer.globalAlpha *= Math.min(intensity, 1);
+      if (tongue) {
+        excludeRegion(layer,localMouth,tongue);
+        if (originalLip !== mesh.lip || profile) excludeRegion(layer,localMouth,ring(originalLip[2],originalLip[3]));
+      }
       layer.save();
       if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
       layer.save();
@@ -827,7 +855,8 @@
           layer.translate(localMouth.x, localMouth.y);
           layer.scale(size, size);
           pigment(layer, path, lipColors[style] || lipColors.classic);
-        } else if (profile && mesh) paintProfileLips(layer, mesh, style, sizeFactor(sizes?.mouth));
+        } else if (tongue) paintUpperLip(layer,mesh.lip,style,sizeFactor(sizes?.mouth));
+        else if (profile && mesh) paintProfileLips(layer, mesh, style, sizeFactor(sizes?.mouth));
         else if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
         else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
         layer.restore();

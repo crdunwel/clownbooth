@@ -163,10 +163,19 @@
       lighting = null;
     }
 
+    function readPixel(x, y) {
+      const px = Math.floor(r.m.a*x + r.m.c*y + r.m.e - r.x);
+      const py = Math.floor(r.m.b*x + r.m.d*y + r.m.f - r.y);
+      if (px < 0 || px >= r.w || py < 0 || py >= r.h) return null;
+      const index = (py*r.w + px)*4;
+      return original[index+3] > 127 ? [original[index], original[index+1], original[index+2]] : null;
+    }
+
     surface(pigment,r.w,r.h);
     pigment.save();
     pigment.setTransform(r.m.a,r.m.b,r.m.c,r.m.d,r.m.e-r.x,r.m.f-r.y);
-    try { paint(pigment,lighting?.light || neutral); } finally { pigment.restore(); }
+    try { paint(pigment,lighting?.light || neutral,source && original ? readPixel : null); }
+    finally { pigment.restore(); }
     if (lighting) {
       const image = pigment.getImageData(0,0,r.w,r.h);
       shade(image.data,original,r,lighting,overlayOnly);
