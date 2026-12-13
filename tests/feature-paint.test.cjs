@@ -139,3 +139,57 @@ test('a turning animation can use the measured nose outside the jaw outline with
     assert.equal(brushClip,sequence ? 'local surface' : 'evenodd');
   }
 });
+
+test('a three-quarter still reaches the measured nose and far lip without painting the background or mouth opening', () => {
+  const a={leftEye:{x:35,y:40},rightEye:{x:75,y:40},nose:{x:72,y:59},mouth:{x:55,y:72}};
+  const mesh=Array.from({length:478},()=>({x:50,y:50,z:0}));
+  const point=(i,x,y)=>{mesh[i]={x,y,z:0};};
+  const oval=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,
+    152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109];
+  oval.forEach((i,k)=>{
+    const angle=2*Math.PI*k/oval.length;
+    point(i,50+18*Math.sin(angle),55-35*Math.cos(angle));
+  });
+  for (const [i,x,y] of [[168,57,40],[4,71,53],[1,72,59],[2,69,64],[98,63,62],[327,78,60]]) point(i,x,y);
+  const rows=[
+    [[61,185,40,39,37,0,267,269,270,409,291], 42,76,-6],
+    [[61,146,91,181,84,17,314,405,321,375,291], 42,76,8],
+    [[78,191,80,81,82,13,312,311,310,415,308], 44,74,-3],
+    [[78,95,88,178,87,14,317,402,318,324,308], 44,74,4]
+  ];
+  for (const [indices,left,right,height] of rows) indices.forEach((i,k)=>{
+    const t=k/(indices.length-1);
+    point(i,left+(right-left)*t,72+height*Math.sin(Math.PI*t));
+  });
+  class Path {
+    polygons=[];
+    moveTo(x,y){this.polygons.push([[x,y]]);}
+    lineTo(x,y){this.polygons.at(-1).push([x,y]);}
+    quadraticCurveTo(_,__,x,y){this.lineTo(x,y);}
+    closePath(){}
+    rect(x,y,w,h){this.polygons.push([[x,y],[x+w,y],[x+w,y+h],[x,y+h]]);}
+    contains(x,y,rule){
+      let winding=0;
+      for (const polygon of this.polygons) for(let i=0,j=polygon.length-1; i<polygon.length; j=i++) {
+        const [ax,ay]=polygon[i],[bx,by]=polygon[j];
+        if ((ay>y)!==(by>y) && x<(bx-ax)*(y-ay)/(by-ay)+ax) winding+=by>ay ? 1 : -1;
+      }
+      return rule==='evenodd' ? winding%2!==0 : winding!==0;
+    }
+  }
+  let clips=[],noseClip,mouthClip;
+  const stack=[],layer={globalAlpha:1,save(){stack.push(clips.slice());},restore(){clips=stack.pop();},
+    translate(){},scale(){},rotate(){},transform(){},clip(path,rule){clips.push([path,rule]);},
+    createRadialGradient(){return {addColorStop(){}};},fillRect(){},
+    fill(){if(this.fillStyle==='#d02443')mouthClip=[...clips];},drawImage(){noseClip=[...clips];}};
+  const ctx={createImageData:(w,h)=>({data:new Uint8ClampedArray(w*h*4)}),putImageData(){}};
+  const window={ClownMesh:{warp:()=>mesh},ClownMaterial:{apply(context,area,draw){draw(layer);}}};
+  runInNewContext(paint,{window,Path2D:Path,document:{createElement:()=>({getContext:()=>ctx})}});
+  window.ClownPaint.draw({},a,'classic',1,{hiddenFeatures:{leftEye:true,rightEye:true,cheeks:true}},{mesh,anchors:a});
+  const reachable=(mask,x,y)=>mask.every(([path,rule])=>path.contains((x-55)/40,(y-40)/40,rule));
+  assert.ok(reachable(noseClip,72,59),'the nose tip is reachable beyond the projected face oval');
+  assert.ok(!reachable(noseClip,82,59),'the nose mask stops at the measured surface');
+  assert.ok(reachable(mouthClip,71,75),'the far lower lip is reachable beyond the projected face oval');
+  assert.ok(!reachable(mouthClip,60,72),'the opening remains clear');
+  assert.ok(!reachable(mouthClip,79,74),'the mouth mask stops at the jaw and lip');
+});
