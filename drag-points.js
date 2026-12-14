@@ -80,6 +80,7 @@
         button.dataset.label = description;
         button.setAttribute('aria-label', 'Move ' + description.toLowerCase());
         button.setAttribute('aria-describedby', 'drag-instructions');
+        button.setAttribute('aria-keyshortcuts', 'Shift+F10');
         position(button, points[feature]);
         buttons.set(feature, button);
         marksElement.append(button);
@@ -126,6 +127,7 @@
       drag = {
         id: event.pointerId, button, feature,
         origin: points[feature],
+        touchOrigin: event.pointerType === 'touch' ? {x:event.clientX,y:event.clientY} : null,
         dx: points[feature].x - start.x, dy: points[feature].y - start.y,
       };
       button.focus({ preventScroll: true });
@@ -135,6 +137,10 @@
 
     function follow(event) {
       if (!drag || event.pointerId !== drag.id) return;
+      if (drag.touchOrigin) {
+        if (Math.hypot(event.clientX-drag.touchOrigin.x,event.clientY-drag.touchOrigin.y)<=9) return;
+        drag.touchOrigin = null;
+      }
       const point = imagePosition(event);
       move(drag.feature, point.x + drag.dx, point.y + drag.dy);
     }

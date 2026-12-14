@@ -62,7 +62,7 @@
     return service;
   }
 
-  function detect(source,signal) {
+  function detect(source,signal,{groupTile=false,profileHints=false}={}) {
     const run=async()=>{
       signal?.throwIfAborted();
       const session=await start();
@@ -79,7 +79,7 @@
       ctx.clearRect(0,0,side,side);
       ctx.drawImage(source,0,0,w*scale,h*scale);
       const pixels=ctx.getImageData(0,0,side,side).data;
-      const result=await session.send({pixels,scale},[pixels.buffer]);
+      const result=await session.send({pixels,scale,groupTile,profileHints},[pixels.buffer]);
       signal?.throwIfAborted();
       return result.faces;
     };

@@ -18,6 +18,9 @@
   }
   window.ClownVision = { load, create };
 
+  // Keep each model call (including animation and webcam) at its original cost.
+  // Still photos can combine more people from overlapping views.
+  const perViewLimit = 8, initialStillBatch = 12, stillFaceLimit = 24;
   const engines = new Map();
   let weights, lastTimestamp = -1;
   function model(mode) {
@@ -29,7 +32,7 @@
         }).catch(error => { weights = null; throw error; });
         return sdk.FaceLandmarker.createFromOptions(fileset, {
           baseOptions: { modelAssetBuffer: new Uint8Array(await weights), delegate: 'CPU' },
-          runningMode: mode, numFaces: 8, outputFaceBlendshapes: true,
+          runningMode: mode, numFaces: perViewLimit, outputFaceBlendshapes: true,
           outputFacialTransformationMatrixes: true
         });
       });
@@ -225,7 +228,8 @@
     return Array.from({ length: count }, (_, i) => count === 1 ? 0 : (full - size) * i / (count - 1));
   }
 
-  async function detect(source, mode = 'IMAGE', timestamp = performance.now(), signal) {
+  async function detect(source, mode = 'IMAGE', timestamp = performance.now(), signal,
+    maxFaces = mode === 'IMAGE' ? stillFaceLimit : perViewLimit) {
     signal?.throwIfAborted();
     const width = source.videoWidth || source.naturalWidth || source.width;
     const height = source.videoHeight || source.naturalHeight || source.height;
@@ -239,6 +243,9 @@
         .sort((a, b) => eyeSpan(b) - eyeSpan(a));
     }
     const faces = readFaces(task.detect(source), 0, 0, width, height);
+    if (mode === 'IMAGE') {
+      for (const face of faces) face.fromFullFrame = true;
+    }
     const short = Math.min(width, height);
     const long = Math.max(width, height);
     const group = mode === 'GROUP';
@@ -257,15 +264,15 @@
             const candidates = readFaces(task.detect(canvas), left, top, tile, tile);
             for (const face of candidates) {
               if (!faces.some(existing => sameFace(existing, face))) faces.push(face);
-              if (faces.length >= 8) return;
+              if (faces.length >= maxFaces) return;
             }
           }
         }
       }
-      if (short >= 260 && faces.length < 8) await scan(Math.min(short, Math.max(220, short * 0.68)), 5);
+      if (short >= 260 && faces.length < maxFaces) await scan(Math.min(short, Math.max(220, short * 0.68)), 5);
       // Small faces in a full-length group can occupy only a few pixels of the
       // model's input. Sample closer when the wide view has no prominent face.
-      if (faces.length < 8 && (group || largestSpan() < short * 0.10)) {
+      if (faces.length < maxFaces && (group || largestSpan() < short * 0.10)) {
         const tile = Math.min(short, Math.max(72, short * (group ? 0.16 : 0.21), long / (group ? 7 : 5.7)));
         await scan(tile, group ? 9 : 7);
       }
@@ -283,7 +290,13 @@
       const confirmed = readFaces(task.detect(patch),left,top,side,side);
       if (!confirmed.some(other=>sameFace(face,other))) return [];
     }
-    return faces.sort((a, b) => eyeSpan(b) - eyeSpan(a));
+    // Newcomers must not change the initially selected face or the looks
+    // assigned by index to people the original scan already found.
+    const bySize = (a,b) => eyeSpan(b)-eyeSpan(a);
+    if (faces.length <= perViewLimit) return faces.sort(bySize);
+    return faces.slice(0,perViewLimit).sort(bySize).concat(
+      faces.slice(perViewLimit,initialStillBatch).sort(bySize),
+      faces.slice(initialStillBatch).sort(bySize));
   }
 
   function orientFace(face) {
@@ -464,5 +477,5 @@
     return reference;
   }
 
-  window.ClownMesh = { detect, animationDetect, unreflectFace, detectInBox, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
+  window.ClownMesh = { stillFaceLimit, initialStillBatch, detect, animationDetect, unreflectFace, detectInBox, detectAt, faceAtPoint, sameFace, warp, referenceFace, closeVideo };
 })();

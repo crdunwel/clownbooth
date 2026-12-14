@@ -419,6 +419,8 @@
     [139,34,127,234,93,123,116,117,118,119,120,121,126,245,196,197,6,168,9,8,151,108,69,104,68,71],
     [368,264,356,454,323,352,345,346,347,348,349,350,355,465,419,197,6,168,9,8,151,337,299,333,298,301]
   ];
+  // Stay on the inner cheek below the lid, away from the temple and hairline.
+  const underEyeLandmarks = [[118,119,120,121,126,245], [347,348,349,350,355,465]];
 
   function trace(path, points, close = true) {
     path.moveTo(points[0].x, points[0].y);
@@ -477,6 +479,61 @@
     trace(opening,points);
     ctx.clip(opening,'evenodd');
   }
+
+  function blueFaceCover(anchors, readPixel) {
+    const {leftEye,rightEye,mouth,nose} = anchors;
+    const dx = rightEye.x-leftEye.x, dy = rightEye.y-leftEye.y;
+    const span = Math.hypot(dx,dy);
+    if (span<22) return null;
+    const at = (origin,u,v) => ({x:origin.x+u*dx-v*dy, y:origin.y+u*dy+v*dx});
+    function blue(pixel, edge = false) {
+      if (!pixel) return false;
+      const [r,g,b] = pixel;
+      return b-r>(edge ? 15 : 25) && g-r>(edge ? 9 : 15) && b>=g-4;
+    }
+    function count(origin, rows, reach, edge = false) {
+      let total = 0;
+      for (const v of rows) for (let u=-reach; u<=reach; u++) {
+        const {x,y} = at(origin,u*.07,v);
+        if (blue(readPixel(x,y),edge)) total++;
+      }
+      return total;
+    }
+    // A wide band well below the lips distinguishes fabric from lipstick.
+    // Read tint above the actual eye line, clear of a tall surgical mask.
+    const eyeCenter={x:(leftEye.x+rightEye.x)/2,y:(leftEye.y+rightEye.y)/2};
+    const lipRows=[-.09,0,.09], lipBlue=count(mouth,lipRows,5);
+    if (lipBlue<14 || (lipBlue<23 && count(mouth,lipRows,5,true)<25) || count(mouth,[.16,.22,.29],5)<25 ||
+        count(eyeCenter,[-.42,-.32,-.22],5)>14) return null;
+    const coveredNose = count(nose,[-.05,0,.05],2,true)>=12;
+    const noseHeight = ((nose.y-mouth.y)*dx-(nose.x-mouth.x)*dy)/(span*span);
+    const step = .03, columns = 34;
+    const rimDepth = new Uint8Array(2*columns+1).fill(6);
+    const left = [], right = [];
+    // Trace the color boundary only after the broad-band check. Short gaps
+    // can be fabric creases. A pale rim must be immediately above the blue.
+    for (let v=.65; v>=Math.max(-1,noseHeight-.42); v-=step) {
+      const positions = [];
+      for (let column=-columns; column<=columns; column++) {
+        const {x,y} = at(mouth,column*step,v);
+        const pixel = readPixel(x,y), i=column+columns;
+        if (blue(pixel,true)) rimDepth[i]=0;
+        else if (pixel && rimDepth[i]<5 && pixel[2]>145 && pixel[1]>=pixel[0]-7 && pixel[2]>=pixel[0]-12) rimDepth[i]++;
+        else rimDepth[i]=6;
+        if (rimDepth[i]<6) positions.push(column);
+      }
+      const middle = positions.findIndex(column=>column>=-3);
+      if (middle<0 || positions[middle]>3) continue;
+      let first=middle, last=middle;
+      while (first>0 && positions[first]-positions[first-1]<=3) first--;
+      while (last<positions.length-1 && positions[last+1]-positions[last]<=3) last++;
+      if (positions[last]-positions[first]<4) continue;
+      left.push(at(mouth,(positions[first]-.5)*step,v));
+      right.push(at(mouth,(positions[last]+.5)*step,v));
+    }
+    return left.length>2 ? {outline:left.concat(right.reverse()),coveredNose} : null;
+  }
+
   function bounded(value, low, high) { return Math.max(low, Math.min(high, value)); }
 
   function geometry(face, warped, toFace, anchors, eyeVisibility) {
@@ -491,11 +548,12 @@
       if (eyeVisibility[index]) trace(skin, ring(upper, lower));
       const a = upper[0], b = upper[upper.length - 1];
       const dx = b.x - a.x, dy = b.y - a.y;
-      const width = fittedEyeWidth(Math.hypot(dx, dy));
+      const span = Math.hypot(dx, dy);
+      const width = fittedEyeWidth(span);
       const angle = Math.atan2(dx < 0 ? -dy : dy, Math.abs(dx));
       const eyeY = toFace(index ? anchors.rightEye : anchors.leftEye).y;
       const lidOffset = bounded(upper[4].y-eyeY + 0.09, -0.11, 0.09);
-      return { upper, lower, width, angle, lidOffset };
+      return { upper, lower, span, width, angle, lidOffset };
     });
     const lip = lipContours.map(coords);
     // Exclude the real mouth opening from every pigment layer (including white base).
@@ -818,23 +876,39 @@
       layer.translate(center.x, center.y);
       layer.transform(dx, dy, -dy, dx, 0, 0);
       layer.globalAlpha *= Math.min(intensity, 1);
+      if (face?.mouthOccluder) excludeRegion(layer,localMouth,face.mouthOccluder.map(toFace));
+      let cloth;
       if (readPixel && mesh && face.anchors && !face.inferred && !profile && !inkLips && !inkEyes?.some(Boolean)) {
         const brim = window.ClownForeheadMask.detect(face.anchors,readPixel);
         if (brim) excludeRegion(layer,localEyes[0],brim.map(toFace));
+        if (!sizes.sequence) {
+          const lenses = window.ClownLensMask.detect(face.anchors,readPixel);
+          for (const lens of lenses) excludeRegion(layer,localEyes[0],lens.map(toFace));
+          cloth = blueFaceCover(face.anchors,readPixel);
+          if (cloth) excludeRegion(layer,localMouth,cloth.outline.map(toFace));
+        }
       }
       if (tongue) {
         excludeRegion(layer,localMouth,tongue);
         if (originalLip !== mesh.lip || profile) excludeRegion(layer,localMouth,ring(originalLip[2],originalLip[3]));
       }
-      layer.save();
-      if (mesh && !profile) layer.clip(mesh.skin, 'evenodd');
-      layer.save();
-      if (mesh && profile) layer.clip(mesh.skin,'evenodd');
       const drawnFeatures = inkLips || inkEyes?.some(Boolean);
+      const measuredSkin = mesh && !face.inferred;
+      // On a turned face the oval can split an otherwise visible lower lid.
+      const foldedEyes = measuredSkin && !profile && !drawnFeatures ? mesh.eyes.map((eye,i)=>
+        eyes[i] && eye.span>=.16 && eye.lower.slice(2,-2).filter(point=>outsideOutline(mesh.outline,point)).length>=3) : [];
+      layer.save();
+      if (mesh) layer.clip(mesh.skin,'evenodd');
+      foldedEyes.forEach((folded,i)=>{
+        if (folded) excludeRegion(layer,localEyes[i],ring(mesh.eyes[i].upper,mesh.eyes[i].lower));
+      });
       if (!profile && !drawnFeatures) layer.globalAlpha *= measuredNose;
       // Avoid spreading a full-face wash into the background of a partial fit.
-      const measuredSkin = mesh && !face.inferred;
-      if (noseOpacity && !profile && !drawnFeatures && (measuredSkin || !(hidden.leftEye || hidden.rightEye))) {
+      // Automatic masks remove the covered pixels after the wash. Keep
+      // the rest of the complexion identical, even for a covered tip.
+      const manualHide = key => hidden[key] && !face?.occlusion?.hidden[key];
+      if (measuredNose && !manualHide('nose') && !profile && !drawnFeatures &&
+          (measuredSkin || !(manualHide('leftEye') || manualHide('rightEye')))) {
         const base = style === 'pierrot' ? 'rgba(255,248,231,.55)' : 'rgba(255,247,228,.12)';
         wash(layer, localNose.x*0.55, localMouth.y*0.29, 0.97, Math.max(0.95, localMouth.y+0.50),
           [[0, base], [0.55, base], [1, 'rgba(255,248,231,0)']]);
@@ -850,9 +924,15 @@
         const p = localEyes[i];
         layer.save();
         layer.globalAlpha *= paintedEyes[i];
-        if (profile && mesh) {
-          if (i===(eyes[0]>=eyes[1] ? 0 : 1)) clipProfileEye(layer,mesh,eye);
-          else layer.clip(mesh.skin,'evenodd');
+        if (mesh) {
+          if (profile && i===(eyes[0]>=eyes[1] ? 0 : 1)) clipProfileEye(layer,mesh,eye);
+          else {
+            // Extend only this eye's stencil onto the measured under-eye skin.
+            const underEye = foldedEyes[i] && convexHull(eye.lower.slice(2).concat(
+              underEyeLandmarks[face.swapped ? 1-i : i].map(index=>mesh.points[index])));
+            if (underEye?.length>=3) clipFeatureSurface(layer,mesh,underEye,p,eyes);
+            else layer.clip(mesh.skin,'evenodd');
+          }
         }
         if (inkEyes?.[i]) {
           const pupil = inkEyes[i], stencil = new Path2D();
@@ -865,8 +945,7 @@
         if (eye) paintLash(layer, eye, style, size);
         layer.restore();
       }
-      layer.restore();
-      if (mouthOpacity > 0) {
+      if (mouthOpacity > 0 && !cloth) {
         layer.save();
         if (mesh && !profile) {
           // A visible lip can extend beyond the face oval on a three-quarter fit.
@@ -888,10 +967,15 @@
         } else if (tongue) paintUpperLip(layer,mesh.lip,style,sizeFactor(sizes?.mouth));
         else if (profile && mesh) paintProfileLips(layer, mesh, style, sizeFactor(sizes?.mouth));
         else if (mesh) paintMeshMouth(layer, localMouth, style, sizeFactor(sizes?.mouth), mesh.lip);
-        else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
+        else if (face?.fromProfilePoints) {
+          // Only one half of the smile is visible in the side projection.
+          layer.translate(localMouth.x,localMouth.y);
+          layer.scale(.47,.78);
+          paintMouth(layer,{x:0,y:0},style,turn,sizeFactor(sizes?.mouth));
+        } else paintMouth(layer, localMouth, style, turn, sizeFactor(sizes?.mouth));
         layer.restore();
       }
-      if (noseOpacity > 0) {
+      if (noseOpacity > 0 && !cloth?.coveredNose) {
         layer.globalAlpha *= noseOpacity;
         // During a turn the measured tip may already lie beyond the projected
         // jaw even though the far eye has started to appear. Use the measured
@@ -901,6 +985,9 @@
         if (mesh && (profile || silhouette)) {
           const near = profile ? mesh.nearMeshSide : Number((turn<0)!==Boolean(face.swapped));
           paintProfileNose(layer, mesh, localNose, style, sizeFactor(sizes?.nose), light,noseMatrix,near);
+        } else if (mesh && face.noseAligned) {
+          // A photographed tip can project beyond the inferred cheek contour.
+          paintNose(layer,localNose,style,sizeFactor(sizes?.nose),mesh.nose,light,noseMatrix);
         } else {
           // A projected jaw can cross the nose before the far eye disappears.
           // Where that happens, use the measured bridge and both visible wings.
@@ -920,8 +1007,17 @@
         }
       }
       layer.restore();
+      // Remove the paint on foreground surfaces, including the base wash.
+      // Work only on this wearer's pigment layer, beneath any other wearer.
+      if (face?.occlusion && !sizes.sequence) {
+        face.occlusion.erase(layer,hidden,anchors);
+      }
     }, source, overlayOnly, extra);
   }
 
-  window.ClownPaint = { draw, lipIndices: [...new Set(lipContours.flat())] };
+  window.ClownPaint = {
+    draw,
+    lipIndices: [...new Set(lipContours.flat())],
+    noseTipIndices: noseRidge.slice(noseRidge.indexOf(5)).concat(...noseWings),
+  };
 })();

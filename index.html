@@ -43,7 +43,7 @@
         "@type": "WebApplication", "@id": "https://clownbooth.com/#editor",
         "name": "Clown Booth", "url": "https://clownbooth.com/",
         "isPartOf": {"@id": "https://clownbooth.com/#website"},
-        "description": "An on-device clown photo booth with nine makeup looks, face tracking, MP4 export with sound, animated GIFs, group portraits, live photo strips, cutout stickers, and moving Polaroids.",
+        "description": "An on-device clown photo booth with nine makeup looks, face tracking, MP4 export with sound, animated GIFs, group portraits, live photo strips, and cutout stickers.",
         "applicationCategory": "MultimediaApplication", "operatingSystem": "Any",
         "browserRequirements": "Requires JavaScript and HTML canvas to edit photos.",
         "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
@@ -64,9 +64,15 @@
   <script defer src="mesh.js"></script>
   <script defer src="material.js"></script>
   <script defer src="forehead-mask.js"></script>
+  <script defer src="lens-mask.js"></script>
   <script defer src="tongue-mask.js"></script>
   <script defer src="paint.js"></script>
   <script defer src="drawn-features.js"></script>
+  <script defer src="edge-profile.js"></script>
+  <script defer src="still-evidence.js"></script>
+  <script defer src="group-recovery.js"></script>
+  <script defer src="rotated-still.js"></script>
+  <script defer src="occlusion.js"></script>
   <script defer src="photo.js"></script>
   <script defer src="drag-points.js"></script>
   <script defer src="fit-zoom.js"></script>
@@ -75,6 +81,7 @@
   <script defer src="print-effects.js"></script>
   <script defer src="moments.js"></script>
   <script defer src="preview-progress.js"></script>
+  <script defer src="editor-actions.js"></script>
   <script defer src="studio.js"></script>
   <script defer src="share.js"></script>
   <script defer src="guide.js"></script>
@@ -119,14 +126,11 @@
     <div class="workspace">
       <section class="preview panel" id="preview" aria-labelledby="preview-heading">
         <div class="preview-head">
-          <h2 class="label" id="preview-heading"><svg class="ico" aria-hidden="true"><use href="#eye"/></svg><span><span class="preview-live">Live </span>preview</span></h2>
+          <h2 class="label" id="preview-heading"><svg class="ico" aria-hidden="true"><use href="#eye"/></svg>Preview</h2>
           <div class="compare" role="group" aria-label="Photo comparison"><button type="button" id="before" data-editor-control disabled aria-pressed="false">Before</button><button type="button" id="after" data-editor-control disabled aria-pressed="true">After</button></div>
-          <div id="photo-mode-controls" hidden>
-            <button type="button" id="photo-mode" role="switch" aria-label="Group photo" aria-checked="false" title="Switch to group photo" data-editor-control disabled>
-              <svg class="ico" aria-hidden="true"><use href="#person"/></svg>
-              <svg class="ico" aria-hidden="true"><use href="#people"/></svg>
-            </button>
-          </div>
+          <button type="button" id="preview-actions" aria-label="More preview actions" title="More preview actions" aria-haspopup="menu" aria-controls="editor-actions" aria-expanded="false" data-editor-control disabled>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01m7 0h.01m7 0h.01" stroke-width="3.5"/></svg>
+          </button>
         </div>
         <div class="stage" id="stage">
           <div class="stage-art" aria-hidden="true"><i class="spark s1"></i><i class="spark s2"></i><i class="spark s3"></i><i class="spark s4"></i><i class="spark s5"></i><i class="spark s6"></i></div>
@@ -145,8 +149,7 @@
         </div>
         <div class="preview-foot">
           <span class="filename"><svg class="ico"><use href="#image"/></svg><span id="filename">Sample portrait · Buster Keaton</span></span>
-          <button type="button" class="text-button" id="add-face" aria-haspopup="dialog" aria-controls="fitting" data-editor-control disabled hidden><span aria-hidden="true">+</span> Add face</button>
-          <button type="button" class="text-button" id="gif-play" aria-controls="gif-preview" hidden>Play GIF</button><button type="button" class="text-button" id="restore" hidden>Use sample</button><span id="drop-hint">Or drop your file here</span>
+          <button type="button" class="text-button" id="gif-play" aria-controls="gif-preview" hidden>Play</button><span id="drop-hint">Or drop your file here</span>
         </div>
       </section>
       <section class="kit panel" aria-labelledby="kit-title">
@@ -173,9 +176,12 @@
         <div class="amount-section"><div class="control-label"><label for="amount">Paint intensity</label><output for="amount" id="amount-value">95%</output></div>
           <input type="range" id="amount" data-editor-control disabled min="0" max="100" value="95">
         </div>
-        <div class="placement-section" id="placement-section"><button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
-          <p id="placement-tip" role="status" aria-live="polite">Move or resize the paint.</p>
-          <button type="button" class="text-button restore-face" id="undo-face-removal" hidden>Restore face</button>
+        <div class="placement-section" id="placement-section">
+          <div class="placement-actions">
+            <button id="clip-faces-button" data-editor-control disabled hidden type="button" aria-haspopup="dialog" aria-controls="fitting" class="button secondary"><svg class="ico" aria-hidden="true"><use href="#people"/></svg>Faces in this clip</button>
+            <button id="place" data-editor-control disabled type="button" aria-haspopup="dialog" aria-controls="fitting" aria-describedby="placement-tip" class="button secondary"><svg class="ico"><use href="#crosshair"/></svg>Adjust placement</button>
+          </div>
+          <p id="placement-tip" role="status" aria-live="polite"></p>
         </div>
         <div class="kit-actions">
           <button id="share-open" type="button" class="button secondary" aria-haspopup="dialog" aria-controls="share-dialog" disabled><svg class="share-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M7 10H4.5v11h15V10H17"/></svg>Share</button>
@@ -193,7 +199,7 @@
       <button type="button" class="export-option" id="export-gif" data-export="gif" hidden>Animated GIF <span id="export-gif-detail">Silent loop</span></button>
       <button type="button" class="export-option" data-export="print">Framed portrait <span>PNG</span></button>
       <button type="button" class="export-option" data-export="sticker">Clown sticker <span>Transparent PNG</span></button>
-      <button type="button" class="export-option" data-export="animate">Moving Polaroid <span>Looping GIF</span></button>
+      <button type="button" class="export-option" data-export="animate" hidden>Moving Polaroid <span>Looping GIF</span></button>
       <p id="export-status" class="notice" role="status"></p>
     </div>
   </dialog>
@@ -349,16 +355,32 @@
       <button type="button" id="fit-tools-toggle" aria-expanded="false" aria-controls="fit-tools" hidden>Tools</button>
       <button type="button" id="fit-close" aria-label="Cancel edits" title="Cancel edits" hidden>×</button>
     </div>
+    <section id="clip-wearers" aria-labelledby="clip-wearers-heading" hidden>
+      <div class="clip-wearer-heading">
+        <h3 id="clip-wearers-heading">Faces in this clip</h3>
+        <span id="clip-wearer-status" role="status"></span>
+      </div>
+      <div id="clip-wearer-list" role="group" aria-labelledby="clip-wearers-heading"></div>
+      <div class="clip-wearer-controls">
+        <label id="moment-look-label" hidden>Makeup for this face
+          <select id="moment-look"><option value="">Default look</option></select>
+        </label>
+        <div id="moment-intensity-label" hidden>
+          <div><label for="moment-intensity">Intensity</label><output id="moment-intensity-value" for="moment-intensity">95%</output></div>
+          <input id="moment-intensity" type="range" min="0" max="100" value="95">
+        </div>
+      </div>
+    </section>
     <section id="clip-moments" hidden aria-label="Animation moments">
       <div class="moment-heading"><label for="moment-position">Choose a moment</label><output id="moment-time" for="moment-position"></output></div>
       <div class="moment-track">
         <div id="moment-thumbs" aria-hidden="true"></div><div id="moment-pins" role="group" aria-label="Pinned frames"></div>
         <input id="moment-position" type="range" min="0" max="1" step="1" value="0" aria-describedby="moment-hint">
       </div>
-      <div class="moment-actions"><span id="moment-hint" role="status"></span><button type="button" class="text-button" id="moment-add">+ Add face</button></div>
+      <p id="moment-hint" role="status"></p>
     </section>
     <p id="pick-status" role="status" hidden></p>
-    <p id="drag-instructions" hidden>Drag to move. Tap a dot to shape or hide its paint.<span class="zoom-sr"> Arrow keys move a focused dot. Delete hides it.</span></p>
+    <p id="drag-instructions" hidden>Drag the dots to fit. <span class="dot-help-mouse">Right-click a dot for options.</span><span class="dot-help-touch">Hold a dot for options.</span><span class="zoom-sr"> Arrow keys move a focused dot. Delete hides it.</span></p>
     <div id="fit-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <div class="fit-layout">
       <aside class="fit-guide" aria-label="Placement guide">
@@ -397,25 +419,6 @@
       </section>
     </div>
     <div id="fit-tools" hidden>
-      <label id="moment-look-label" hidden>Look <select id="moment-look"><option value="">Match main look</option></select></label>
-      <button type="button" class="text-button" id="moment-revert" hidden>Remove pin</button>
-      <div id="tools-zoom"></div>
-      <div id="fit-rotation" role="group" aria-label="Extra rotation">
-        <span>Rotate all</span>
-        <div class="angle-buttons">
-          <button id="rotate-left" type="button" aria-label="Rotate left" title="Rotate left 5°"><svg class="ico" aria-hidden="true"><use href="#turn-left"/></svg></button>
-          <output id="rotation-value" aria-label="Extra rotation" aria-live="polite">0°</output>
-          <button id="rotate-right" type="button" aria-label="Rotate right" title="Rotate right 5°"><svg class="ico" aria-hidden="true"><use href="#turn-right"/></svg></button>
-          <button id="rotate-reset" type="button" aria-label="Reset makeup rotation" disabled>Reset</button>
-        </div>
-      </div>
-      <button type="button" class="text-button" id="fit-repick" hidden>Choose another face</button>
-      <button type="button" class="text-button" id="fit-replace">Place points again</button>
-      <button type="button" class="text-button" id="fit-remove-face" hidden>Remove face</button>
-    </div>
-    <button type="button" class="text-button restore-face" id="fit-restore-face" hidden>Restore face</button>
-    <div class="fit-bottom">
-      <span id="fit-keys">Arrow keys to aim · Enter to place</span>
       <div id="fit-size-tools" hidden>
         <select id="fit-size-feature" aria-label="Makeup feature">
           <option value="all">All makeup</option><option value="leftEye">Left eye</option><option value="rightEye">Right eye</option>
@@ -431,8 +434,30 @@
           <input id="fit-size" type="range" min="50" max="175" step="5" value="100">
         </div>
       </div>
+      <div id="tools-zoom"></div>
+      <div id="fit-rotation" role="group" aria-label="Extra rotation">
+        <span>Rotate all</span>
+        <div class="angle-buttons">
+          <button id="rotate-left" type="button" aria-label="Rotate left" title="Rotate left 5°"><svg class="ico" aria-hidden="true"><use href="#turn-left"/></svg></button>
+          <output id="rotation-value" aria-label="Extra rotation" aria-live="polite">0°</output>
+          <button id="rotate-right" type="button" aria-label="Rotate right" title="Rotate right 5°"><svg class="ico" aria-hidden="true"><use href="#turn-right"/></svg></button>
+          <button id="rotate-reset" type="button" aria-label="Reset makeup rotation" disabled>Reset</button>
+        </div>
+      </div>
+      <div class="fit-tool-actions">
+        <button type="button" class="text-button" id="moment-add" hidden>Add face</button>
+        <button type="button" class="text-button" id="fit-repick" hidden>Choose another face</button>
+        <button type="button" class="text-button" id="fit-replace">Place points again</button>
+        <button type="button" class="text-button" id="moment-revert" hidden>Remove pin</button>
+        <button type="button" class="text-button" id="fit-restore-face" hidden>Restore face</button>
+        <button type="button" class="text-button" id="fit-remove-face" hidden>Remove face</button>
+      </div>
+    </div>
+    <div class="fit-bottom">
+      <span id="fit-keys">Arrow keys to aim · Enter to place</span>
       <div class="fit-actions"><button type="button" class="text-button" id="fit-manual" hidden>Place points by hand</button><button type="button" class="text-button" id="fit-back" disabled>Back</button><button type="button" class="button secondary small" id="fit-cancel">Cancel</button><button type="button" class="button primary small" id="fit-apply" hidden>Done</button></div>
     </div>
   </div></dialog>
+  <div id="editor-actions" popover="manual" role="menu" aria-label="Editor actions" tabindex="-1" hidden></div>
 </body>
 </html>

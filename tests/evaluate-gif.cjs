@@ -146,12 +146,15 @@ async function main() {
     const ready = () => page.waitForFunction(()=>window.gifReview && !document.getElementById('save').disabled, null, {timeout:300_000});
     await ready();
     if (mode !== 'auto') {
-      const toggle=page.locator('#photo-mode');
+      const actions=page.locator('#preview-actions');
+      const toggle=page.locator('#toggle-group');
+      await actions.click();
       const clicks=(await toggle.getAttribute('aria-checked') === String(mode==='group')) ? 2 : 1;
       for (let i=0;i<clicks;i++) {
         await page.evaluate(()=>{ window.gifReview=null; });
         await toggle.click();
         await ready();
+        if (i+1<clicks) await actions.click();
       }
     }
     const processingMs = Date.now() - started;

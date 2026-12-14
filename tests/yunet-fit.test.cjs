@@ -43,7 +43,7 @@ function setup({search='?yunet=1', eyeInk=true, secondEye=false, painted=[], den
     ClownYuNet:{detect:(canvas,signal)=>{calls.yuNet++;return detect(canvas,signal);}}
   };
   runInNewContext(source,{window,document,setTimeout:timers,clearTimeout,AbortController,URLSearchParams,performance});
-  return {calls,picture,api:window.ClownPhoto};
+  return {calls,picture,api:window.ClownPhoto,window};
 }
 
 test('animation reference favors verified faces and can still choose an entirely sparse group',async()=>{
@@ -62,7 +62,7 @@ test('animation reference favors verified faces and can still choose an entirely
   assert.equal(await reference([[sparse],[sparse,sparse],[sparse]]),1);
 });
 
-test('YuNet is opt-in and skips confident fits and blank intermediate frames', async () => {
+test('animation YuNet is opt-in and skips confident fits and blank intermediate frames', async () => {
   for (const search of ['', '?yunet=0']) {
     const {calls,picture,api} = setup({search});
     assert.equal((await api.animationFaces(picture,undefined,{search:true})).length,0);
@@ -121,13 +121,43 @@ test('flat pixels, weak scores and impossible landmark geometry leave the frame 
 });
 
 test('still image uploads use the same four editable guides', async () => {
-  const {calls,picture,api} = setup();
+  const {calls,picture,api} = setup({search:''});
   const fit = await api.fit(picture,false);
   assert.equal(calls.yuNet,1);
   assert.equal(fit.detected,true);
   assert.equal(fit.faces.length,1);
   assert.equal(fit.anchors,fit.faces[0].anchors);
   assert.equal(Object.keys(fit.anchors).length,4);
+});
+
+test('still image uploads skip the extra detector if they already have a face', async () => {
+  const face = {anchors:{leftEye:point(90,60),rightEye:point(115,60),nose:point(104,80),mouth:point(104,97)}};
+  const {calls,picture,api} = setup({search:'',dense:[face]});
+  const fit = await api.fit(picture);
+  assert.equal(fit.faces[0],face);
+  assert.equal(calls.yuNet,0);
+});
+
+test('a still verifies newly recovered group members while the preview probe keeps its fast fit', async () => {
+  const face = {anchors:{leftEye:point(90,60),rightEye:point(115,60),nose:point(104,80),mouth:point(104,97)}};
+  const second = {anchors:{leftEye:point(143,62),rightEye:point(161,60),nose:point(152,76),mouth:point(152,86)}};
+  const {picture,api,window} = setup({search:'',dense:[face]});
+  const stages = [];
+  window.ClownGroupRecovery={async recover(source,faces) {
+    assert.equal(source,picture);
+    assert.equal(faces.length,1);
+    stages.push('group');
+    return [second];
+  }};
+  window.ClownStillEvidence={async filter(source,faces) {
+    assert.equal(source,picture);
+    assert.equal(faces[1],second);
+    stages.push('verify');
+    return faces.slice(1);
+  }};
+  assert.equal((await api.fit(picture)).faces[0],second);
+  assert.equal((await api.fit(picture,true)).faces[0],face);
+  assert.deepEqual(stages,['group','verify']);
 });
 
 test('an optional detector error falls back and cancelling an active scan aborts it', async () => {
@@ -197,4 +227,29 @@ test('a second opinion can fade a far eye without shifting a single anchor', asy
     assert.equal((await api.animationFaces(picture,undefined,{search:true}))[0],recorded);
     assert.equal(calls.yuNet,0);
   }
+});
+
+test('lower-scored profile hints stay out of the mesh, group, probe and animation paths',async()=>{
+  const hints=[.72,.81,.91].map(confidence=>({...proposal,confidence}));
+  const {picture,api,window,calls}=setup({search:'',detect:async()=>hints});
+  const passes=[];
+  window.ClownGroupRecovery={
+    async review(canvas,faces,{loadYuNet}) {
+      const detector=await loadYuNet();
+      const full=await detector.detect(canvas);
+      const group=await detector.detect(canvas,undefined,{groupTile:true});
+      passes.push([full.map(h=>h.confidence),group.map(h=>h.confidence)]);
+      return [];
+    },
+    async profiles(canvas,faces,options,all) {
+      passes.push(all.map(h=>h.confidence));
+      return [];
+    }
+  };
+  await api.fit(picture,true);
+  await api.animationFaces(picture,undefined,{search:true});
+  assert.deepEqual(passes,[]);
+  await api.fit(picture,false);
+  assert.deepEqual(passes,[[[.91],[.81,.91]],[.72,.81,.91]]);
+  assert.equal(calls.yuNet,1);
 });

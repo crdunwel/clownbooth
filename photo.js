@@ -517,7 +517,7 @@
 
   // The face mesh includes the hidden side of a head. Use both depth separation
   // and foreshortening so a small head roll cannot hide a visible eye.
-  function profileFromMesh(face, width, height) {
+  function profileFromMesh(face, width, height, corroborated = false) {
     const m = face?.mesh;
     if (!m || face.inferred || face.profile) return face;
     const eyes = [[33,133],[263,362]].map(([a,b]) => ({
@@ -529,8 +529,13 @@
     const depth = far.z-near.z, span = Math.hypot(separation,depth);
     // At a nearly edge-on pose both projected eyelids may be equally narrow.
     // The z separation and overlapping eye centers establish the hidden side.
-    if (!(span > 3) || depth < span*.73 || (far.width > near.width*.61 && depth < span*.92)) return face;
     const {leftEye,rightEye,nose,mouth} = face.anchors;
+    // On small profile crops the model can give similarly wide lids even
+    // when the nose projects far beyond both eyes. Require depth as well
+    // as lateral displacement before hiding the farther eye.
+    const sideOn=corroborated && depth>.70*span &&
+      Math.abs(nose.x-(leftEye.x+rightEye.x)/2)>.72*separation;
+    if (!(span > 3) || (!sideOn && (depth < span*.73 || (far.width > near.width*.61 && depth < span*.92)))) return face;
     const abs = (p,q) => Math.hypot(p.x-q.x,p.y-q.y);
     const left = abs(near,leftEye) < abs(near,rightEye);
     const inFrame = p => p.x >= 0 && p.x < width && p.y >= 0 && p.y < height;
@@ -797,8 +802,8 @@
     });
   }
 
-  async function yuNetFaces(source, frame, denseReady, signal, existing=[]) {
-    if (!yuNetTrial || performance.now() < yuNetRetryAfter) return existing;
+  async function yuNetFaces(source, frame, denseReady, signal, existing=[], getDetector=loadYuNet) {
+    if (performance.now() < yuNetRetryAfter) return existing;
     const turns=existing.map(face=>face.inferred && !face.profile && !face.inkEyes && !face.inkLips &&
       face.confidence >= .85 && (face.leftEyeOpacity??1)===1 && (face.rightEyeOpacity??1)===1
       ? sparseTurn(face.anchors) : null);
@@ -810,7 +815,7 @@
     const deadline = setTimeout(stop,2500);
     const stopped = new Promise(resolve => request.signal.addEventListener('abort',() => resolve(existing),{once:true}));
     async function recover() {
-      const detector = await loadYuNet();
+      const detector = await getDetector();
       request.signal.throwIfAborted();
       if (!detector) throw Error('YuNet unavailable');
       const hits = await detector.detect(source,request.signal);
@@ -958,7 +963,8 @@
   async function fit(canvas, probe = false, signal) {
     signal?.throwIfAborted();
     if (Math.min(canvas.width, canvas.height) >= 24) {
-      let timer, pixels, faces=[], denseReady=false;
+      const maxFaces = probe ? 8 : (window.ClownMesh?.stillFaceLimit ?? 8);
+      let timer, pixels, faces=[], denseReady=false, proposals=[];
       try {
         // The editor remains usable when the dense model download stalls.
         const found = await Promise.race([
@@ -979,10 +985,12 @@
         // occupies only part of the shot, including vertical group portraits.
         const roomForOthers=faces.some(({anchors:a}) =>
           Math.hypot(a.rightEye.x-a.leftEye.x,a.rightEye.y-a.leftEye.y)<.34*Math.max(canvas.width,canvas.height));
+        // A full batch of dense fits can use focused recovery directly,
+        // skipping a second scan of the whole photo with the sparse detector.
         if (!faces.length || (!probe && roomForOthers && faces.length<8)) {
           const detector=probe ? window.ClownLandmarks : await loadDetector();
           signal?.throwIfAborted();
-          const proposals=await detector?.detectMany?.(canvas,{search:true,signal}) || [];
+          proposals=await detector?.detectMany?.(canvas,{search:true,signal}) || [];
           signal?.throwIfAborted();
           pixels=animationPixels(canvas);
           let fallback=sparseFaces(proposals,pixels);
@@ -994,7 +1002,7 @@
             if (meshFaces.length && !candidate.profile) continue;
             if (nestedInMesh(candidate,meshFaces) || faces.some(face=>window.ClownMesh.sameFace(face,candidate))) continue;
             faces.push(candidate);
-            if (faces.length>=8) break;
+            if (faces.length>=maxFaces) break;
           }
         }
       } catch {
@@ -1002,7 +1010,73 @@
       }
       if (pixels) faces=window.ClownDrawing.fit(pixels,faces);
       if (!faces.length && !probe && denseReady) faces=await reflectedProfiles(canvas,signal);
-      if (!probe && yuNetTrial) faces=await yuNetFaces(canvas,pixels,denseReady,signal,faces);
+      let fullImageHits;
+      // Share the completed full-image pass between recovery and verification.
+      // A cancelled pass and any focused crops use their own request signals.
+      async function loadStillDetector() {
+        const detector=await loadYuNet();
+        if (!detector) return null;
+        return {async detect(image, requestSignal, options) {
+          requestSignal?.throwIfAborted();
+          if (image!==canvas) return detector.detect(image,requestSignal,options);
+          fullImageHits ??= await detector.detect(image,requestSignal,{groupTile:true,profileHints:true});
+          return fullImageHits.filter(hit=>hit.confidence>=(options?.groupTile ? .81 : .90));
+        }};
+      }
+      // Only the follow-up scans can consume lower-confidence hints.
+      if (!probe && (yuNetTrial || !faces.length)) faces=await yuNetFaces(canvas,pixels,denseReady,signal,faces,loadStillDetector);
+      if (!probe && (faces.length || denseReady)) {
+        const options = {proposals,loadYuNet:loadStillDetector,signal,maxFaces,tileCache:new WeakMap()};
+        try {
+          if (faces.length && faces.length<maxFaces && window.ClownGroupRecovery) {
+            const additions=await window.ClownGroupRecovery.recover(canvas,faces,options);
+            faces=faces.concat(additions).slice(0,maxFaces);
+          }
+        } catch { signal?.throwIfAborted(); }
+        try {
+          if (faces.length && window.ClownStillEvidence) faces=await window.ClownStillEvidence.filter(canvas,faces,options);
+          if (!faces.length && denseReady && window.ClownGroupRecovery?.recoverEmpty) {
+            faces=await window.ClownGroupRecovery.recoverEmpty(canvas,options);
+          }
+        } catch { signal?.throwIfAborted(); }
+        try {
+          if (denseReady && faces.length<maxFaces && window.ClownEdgeProfile?.search) {
+            const extra=await window.ClownEdgeProfile.search(canvas,faces,options);
+            faces=faces.concat(extra).slice(0,maxFaces);
+          }
+        } catch { signal?.throwIfAborted(); }
+        try {
+          if (denseReady && faces.length<maxFaces && window.ClownGroupRecovery?.review) {
+            const extra=await window.ClownGroupRecovery.review(canvas,faces,options);
+            faces=faces.concat(extra).slice(0,maxFaces);
+          }
+        } catch { signal?.throwIfAborted(); }
+        try {
+          if (denseReady && faces.length<maxFaces && window.ClownRotatedStill) {
+            const extra=await window.ClownRotatedStill.search(canvas,faces,options);
+            faces=faces.concat(extra).slice(0,maxFaces);
+          }
+        } catch { signal?.throwIfAborted(); }
+        // Only append independently verified, previously unplaced profiles.
+        // Existing detector thresholds, ordering and animation fits stay intact.
+        try {
+          if (denseReady && faces.length<maxFaces && window.ClownGroupRecovery?.profiles) {
+            const extra=await window.ClownGroupRecovery.profiles(canvas,faces,options,fullImageHits || []);
+            faces=faces.concat(extra).slice(0,maxFaces);
+          }
+        } catch { signal?.throwIfAborted(); }
+      }
+      if (!probe) {
+        // Ink can recover a character even if both human detectors missed it.
+        try {
+          if (window.ClownDrawing?.illustrated?.(pixels || animationPixels(canvas))) {
+            faces=window.ClownDrawing.comics(animationPixels(canvas,1440),faces,maxFaces);
+          }
+        } catch { signal?.throwIfAborted(); }
+        // Occlusion is optional and only runs on the final still-photo fits.
+        try { await window.ClownOcclusion?.protect(canvas,faces,signal); }
+        catch { signal?.throwIfAborted(); }
+      }
       if (faces.length) {
         const anchors=faces[0].anchors;
         return {faces,anchors,sizes:measureSizes(canvas,anchors),estimated:true,detected:true};

@@ -64,7 +64,7 @@ function createRenderer(drawingFaces, detectInBox) {
     },
     ClownPhoto:{drawingFaces,profileFromMesh:face=>face,async animationFaces(canvas) { calls++; return canvas.people; }},
     ClownPaint:{lipIndices:[0],draw(ctx, points, look, intensity, sizes, geometry) {
-      drawn.push({points,look, ...(sizes.inkLips && {inkLips:sizes.inkLips}), mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
+      drawn.push({points,look,intensity, ...(sizes.inkLips && {inkLips:sizes.inkLips}), mouthSize:sizes.mouth, noseSize:sizes.nose, nose:sizes.noseOpacity,mouth:sizes.mouthOpacity,
         ...(sizes.featureTransforms && {transforms:sizes.featureTransforms}),
         hidden:Object.keys(sizes.hiddenFeatures || {}).filter(k=>sizes.hiddenFeatures[k]).sort(),
         eyes:[sizes.leftEyeOpacity,sizes.rightEyeOpacity],profile:sizes.profile,profileSpan:sizes.profileSpan,profileCheek:sizes.profileCheek,geometry});
@@ -84,7 +84,8 @@ function createRenderer(drawingFaces, detectInBox) {
   return {
     get calls() { return calls; },
     facesAt:window.ClownGifRender.facesAt, placementsAt:window.ClownGifRender.placementsAt,
-    trackedFacesAt:window.ClownGifRender.trackedFacesAt, previewEdits:window.ClownGifRender.previewEdits,
+    trackedFacesAt:window.ClownGifRender.trackedFacesAt, trackedWearers:window.ClownGifRender.trackedWearers,
+    previewEdits:window.ClownGifRender.previewEdits,
     async render(source, faces, options = {}, movie = false) {
       const counts = [], frames = [];
       const stream = window.ClownGifRender.renderFrames(source,{
@@ -191,6 +192,87 @@ test('a blank poster can acquire one face, lose it and later show a group',async
   const before = await engine.render(source,[]);
   assert.deepEqual(before.frames.map(f => f.length),[0,0,0,0]);
   assert.equal(engine.calls,calls);
+});
+
+test('a wearer can get a look on arrival and return without styling an unrelated wearer in the same slot',async()=>{
+  const engine=createRenderer();
+  const stranger={anchors:bob.anchors,texture:4};
+  const frames=[frame(20,[alice]),frame(20,[alice]),frame(20,[bob]),frame(20,[bob]),
+    frame(220,[stranger]),frame(220,[stranger]),frame(20,[bob]),frame(20,[bob])];
+  const preview=timeline(frames);
+  const subjects=[subject(alice.anchors)];
+  const signal=new AbortController().signal;
+  const wearers=await engine.trackedWearers(preview,subjects,true,signal);
+  assert.equal(wearers.length,3);
+  assert.equal(wearers[0].id,'subject:0');
+  const [arrival]=engine.facesAt(preview,2);
+  const [other]=engine.facesAt(preview,4);
+  const [returned]=engine.facesAt(preview,6);
+  assert.equal(arrival.slot,other.slot,'a new scene recycles the arrival slot');
+  assert.notEqual(arrival.wearerId,other.wearerId);
+  assert.equal(returned.wearerId,arrival.wearerId);
+  assert.ok(wearers.some(wearer=>wearer.id===arrival.wearerId && wearer.frameIndex===2));
+
+  const pin={frameIndex:2,slot:arrival.slot,guideAnchors:arrival.anchors,anchors:arrival.anchors,
+    look:'pinned',intensity:50};
+  const wearerStyles={[arrival.wearerId]:{look:'arrival look',intensity:34},[wearers[0].id]:{look:'opening look'}};
+  const originalCalls=engine.calls;
+  const edited=await engine.render(preview,subjects,{wearerStyles,momentEdits:[pin]});
+  assert.equal(engine.calls,originalCalls,'changing looks reuses the tracking pass');
+  assert.equal(edited.frames[0][0].look,'opening look');
+  for (const i of [2,3,6,7]) {
+    assert.equal(edited.frames[i][0].look,'arrival look');
+    assert.equal(edited.frames[i][0].intensity,.34);
+  }
+  assert.equal(edited.frames[4][0].look,'new arrival');
+
+  const movie=timeline(frames.flatMap(image=>[image,image]));
+  const exportResult=await engine.render(movie,subjects,{wearerStyles,wearerSource:preview},true);
+  const [movieArrival]=engine.facesAt(movie,4);
+  assert.notEqual(movieArrival.wearerId,arrival.wearerId,'the output timeline has different tracker identities');
+  assert.equal(exportResult.frames[4][0].look,'arrival look');
+  assert.equal(exportResult.frames[8][0].look,'new arrival');
+});
+
+test('a manually added face can save a look and intensity with its placement',async()=>{
+  const engine=createRenderer();
+  const source=timeline([frame(20,[alice]),frame(20,[alice])]);
+  const momentEdits=[{frameIndex:1,guideAnchors:bob.anchors,anchors:bob.anchors,look:'hand painted',intensity:45}];
+  const {frames}=await engine.render(source,[subject(alice.anchors)],{momentEdits});
+  assert.ok(frames[1].some(face=>face.look==='hand painted' && face.intensity===.45));
+});
+
+test('a detector reuse of the selected subject slot does not carry a saved palette across a cut',async()=>{
+  const engine=createRenderer();
+  const source=timeline([frame(20,[alice]),frame(220,[alice]),frame(220,[alice])]);
+  const subjects=[subject(alice.anchors)];
+  await engine.trackedWearers(source,subjects,true,new AbortController().signal);
+  const [poster]=engine.facesAt(source,0);
+  const [later]=engine.facesAt(source,1);
+  assert.equal(poster.slot,later.slot);
+  assert.equal(poster.wearerId,'subject:0');
+  assert.notEqual(later.wearerId,poster.wearerId);
+
+  const {frames}=await engine.render(source,subjects,{wearerStyles:{'subject:0':{look:'edited poster'}}});
+  assert.equal(frames[0][0].look,'edited poster');
+  assert.equal(frames[1][0].look,'poster look');
+});
+
+test('a face stays selectable as the same wearer when another part of the shot changes',async()=>{
+  const engine=createRenderer();
+  const before=frame(20,[alice]), after=frame(220,[alice,bob]);
+  for (let y=0;y<height;y++) {
+    const row=y*width*4;
+    after.data.set(before.data.subarray(row,row+width*2),row);
+  }
+  const source=timeline([before,after,after]);
+  const subjects=[subject(alice.anchors)];
+  const list=await engine.trackedWearers(source,subjects,true,new AbortController().signal);
+  assert.equal(list.length,2);
+  const registration=engine.facesAt(source,0)[0];
+  const [staying,joining]=engine.facesAt(source,1);
+  assert.equal(staying.wearerId,registration.wearerId);
+  assert.notEqual(joining.wearerId,registration.wearerId);
 });
 
 

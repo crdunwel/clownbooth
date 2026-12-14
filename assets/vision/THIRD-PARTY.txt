@@ -12,8 +12,8 @@ package/vision_bundle.mjs                    -> vision.mjs
 package/wasm/vision_wasm_nosimd_internal.js  -> vision-loader.js
 package/wasm/vision_wasm_nosimd_internal.wasm -> vision.wasm
 
-The single baseline WebAssembly runtime is shared by the face, body, and
-sticker tasks. Clown Booth supplies explicit local asset URLs and uses CPU inference.
+The face, body, sticker and surface segmentation tasks share one WebAssembly
+runtime. Clown Booth supplies explicit local asset URLs and uses CPU inference.
 
 MediaPipe Face Landmarker, float16 v1, Google / LiteRT Community.
 Publisher model card and weights license (Apache License 2.0):
@@ -43,6 +43,28 @@ https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_
 SHA-256 59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a
 Model card (Apache License, Version 2.0):
 https://storage.googleapis.com/mediapipe-assets/Model%20Card%20BlazePose%20GHUM%203D.pdf
+
+MediaPipe Selfie Multiclass Image Segmenter, 256 x 256, float32 v1.
+Google / LiteRT Community. Apache License 2.0.
+https://huggingface.co/litert-community/MediaPipe-ImageSegmenter-Selfie-Multiclass
+https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite
+
+Clown Booth modified the original model for distribution as surface.bin.
+The packer quantizes 48 large float32 buffers to a shared 32-value codebook
+with 5-bit indices and one binary16 scale per 64 weights. The graph, metadata
+and remaining buffers are unchanged. The browser expands the packed weights
+to approximate float32 values in memory using surface.mjs.
+
+Original TFLite model, 16,371,837 bytes
+SHA-256 c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0
+Distributed surface.bin, 3,027,325 bytes
+SHA-256 635d5fcd95acef6649deeca943f7f553e1429337e145302872a38fc73694c22d
+Expanded TFLite model, 16,371,837 bytes
+SHA-256 9e13affaae97094866d2b2079713029c19b2754e92452c82d0e9185b6b3a33fe
+
+To reproduce the packed file from the repository root, use Python 3.12
+and NumPy 2.3.5 with the original model downloaded to the current folder.
+python3 detector/pack-surface.py selfie_multiclass_256x256.tflite assets/vision/surface.bin
 
 The Apache License, Version 2.0 follows.
 

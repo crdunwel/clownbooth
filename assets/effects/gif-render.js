@@ -1235,12 +1235,13 @@
 
   function facesAt(source, index) {
     const cache=trackingCache.get(source);
-    return cache?.ready ? frameFaces(cache,index) : null;
+    return cache?.ready ? frameFaces(source,cache,index) : null;
   }
 
-  function frameFaces(cache,index) {
+  function frameFaces(source,cache,index) {
     const tracks = cache?.frames[index];
     if (!tracks) return null;
+    const wearerIds = cache.frames.length===source.frameCount ? indexWearers(source,cache).ids[index] : null;
     return tracks.flatMap((track,i) => {
       if (!track.visible) return [];
       const shape = track.shape || track;
@@ -1249,7 +1250,7 @@
       const mesh = face?.mesh && (shape === track && shape.data ? face.mesh : window.ClownMesh.warp(face,track.anchors));
       return [{anchors:track.anchors, ...paintVisibility(track), mesh:mesh || undefined,
         swapped:face?.swapped, lookSource:i>=cache.subjects.length ? soloLookSource(cache,index) : undefined,
-        slot:i, subjectIndex:i < cache.subjects.length ? i : undefined}];
+        slot:i, subjectIndex:i < cache.subjects.length ? i : undefined, wearerId:wearerIds?.[i]}];
     });
   }
 
@@ -1475,13 +1476,139 @@
     // their fixed template. Its segment is known once indexing has finished.
     for (const frame of frames) for (const person of frame.people) {
       if (person?.track.entranceFrame!=null) {
-        const seed=frames[person.track.entranceFrame].people[person.slot];
+        const seed=frames[person.track.entranceFrame]?.people[person.slot];
+        if (!seed) continue;
         person.segment=seed.segment;
         person.side=seed.side; // Crossing the image border does not turn the head.
       }
     }
     cache.moments=frames;
     return frames;
+  }
+
+  // A recurring shot must agree on scene, face location and local texture.
+  // A similar pose by itself could be someone else in the same tracker slot.
+  function sameWearerInView(a,b,from,to) {
+    const scale=Math.max(1,span(a.anchors));
+    if (Math.hypot(a.anchors.nose.x-b.anchors.nose.x,a.anchors.nose.y-b.anchors.nose.y)>.6*scale ||
+        Math.abs(Math.log(Math.max(1,span(b.anchors))/scale))>.32 ||
+        appearanceError(a.sample,b.sample)>.13 || !repeatedView(from.stamp,to.stamp)) return false;
+    return !to.people.some(person=>person && person!==b && appearanceError(a.sample,person.sample)<.19) &&
+      !from.people.some(person=>person && person!==a && appearanceError(person.sample,b.sample)<.19);
+  }
+
+  // A hard global change can leave one side of a shot alone. Match both the
+  // face and its immediate surroundings before joining adjacent segments.
+  function sameLocalWearer(a,b,before,after,w,h,sx,sy) {
+    const from=a.anchors, to=b.anchors, size=span(from);
+    const error=appearanceError(a.sample,b.sample);
+    if (size*sx<7 || error>.18 ||
+        features.some(key=>Math.hypot(from[key].x-to[key].x,from[key].y-to[key].y)>.18*size)) return false;
+    // Separate GIF palettes can shift grays slightly even where the face
+    // stayed put. Require stronger texture agreement to allow that variation.
+    const strong=error<=.10;
+    const centerX=(from.leftEye.x+from.rightEye.x)*sx/2, centerY=(from.leftEye.y+from.rightEye.y)*sy/2;
+    const dx=(to.nose.x-from.nose.x)*sx, dy=(to.nose.y-from.nose.y)*sy;
+    for (const [u,v] of [[0,0],[dx,dy]]) {
+      let inner=0, outer=0, innerMatch=0, outerMatch=0;
+      for (let row=-4;row<=8;row++) for (let col=-6;col<=6;col++) {
+        const x=Math.round(centerX+col*.20*size*sx), y=Math.round(centerY+row*.20*size*sy);
+        const tx=Math.round(x+u), ty=Math.round(y+v);
+        if (Math.min(x,tx,y,ty)<0 || Math.max(x,tx)>=w || Math.max(y,ty)>=h) continue;
+        const matches=Math.abs(before[y*w+x]-after[ty*w+tx])<=17;
+        if (Math.abs(col)>=4 || row<=-3 || row>=7) {
+          outer++; outerMatch+=Number(matches);
+        } else {
+          inner++; innerMatch+=Number(matches);
+        }
+      }
+      if (inner>=25 && outer>=35 && innerMatch>=(strong?.85:.90)*inner && outerMatch>=(strong?.80:.89)*outer) return true;
+    }
+    return false;
+  }
+
+  function indexWearers(source,cache) {
+    if (cache.wearers) return cache.wearers;
+    const moments=indexMoments(source,cache), segments=new Map();
+    const {images,width:w,height:h}=cache, sx=w/source.width, sy=h/source.height;
+    const fitFrame=source.fitFrameIndex ?? 0;
+    for (const [frameIndex,frame] of moments.entries()) for (const person of frame.people) {
+      if (!person) continue;
+      const observation={person,frameIndex};
+      const segment=segments.get(person.segment) || {first:observation,best:observation,score:-1};
+      segment.last=observation;
+      const visibility=paintVisibility(person.track);
+      const score=25*features.filter(key=>visibility[key+'Opacity']>0).length +
+        (person.track.measured ? 12 : 0) + Math.min(30,span(person.anchors)*.25);
+      if (score>segment.score) { segment.best=observation; segment.score=score; }
+      if (frameIndex===fitFrame && person.slot<cache.subjects.length) segment.subjectIndex=person.slot;
+      segments.set(person.segment,segment);
+    }
+
+    const groups=[], registered=new Set();
+    for (const [key,segment] of segments) {
+      const {person,frameIndex}=segment.first;
+      // Keep identity matching bounded even if a detector produces hundreds of
+      // unrelated, one-frame fits. Previous registered wearers remain eligible.
+      const candidates=[...new Set([...groups.slice(-32),...registered])].filter(({subjectIndex,last})=>last.frameIndex<frameIndex &&
+        (subjectIndex==null || segment.subjectIndex==null || subjectIndex===segment.subjectIndex));
+      const matches=candidates.filter(group=>[group.last,group.best].some(observation=>
+        sameWearerInView(observation.person,person,moments[observation.frameIndex],moments[frameIndex])) ||
+        group.last.frameIndex===frameIndex-1 &&
+        sameLocalWearer(group.last.person,person,images[frameIndex-1],images[frameIndex],w,h,sx,sy));
+      const known=matches.length===1 ? matches[0] : null;
+      if (known) {
+        known.last=segment.last;
+        known.subjectIndex??=segment.subjectIndex;
+        if (segment.score>known.score) { known.best=segment.best; known.score=segment.score; }
+        known.segments.push(key);
+        if (known.subjectIndex!=null) registered.add(known);
+      } else {
+        const group={...segment,segments:[key]};
+        groups.push(group);
+        if (group.subjectIndex!=null) registered.add(group);
+      }
+    }
+    const idsBySegment=new Map();
+    const list=groups.map(group=>{
+      const {subjectIndex}=group;
+      const first=group.first;
+      const id=subjectIndex==null ? 'track:'+first.frameIndex+':'+first.person.slot : 'subject:'+subjectIndex;
+      for (const segment of group.segments) idsBySegment.set(segment,id);
+      const {person,frameIndex}=group.best;
+      return {id,frameIndex,subjectIndex,slot:person.slot,anchors:person.anchors,...paintVisibility(person.track)};
+    });
+    const ids=moments.map(frame=>frame.people.map(person=>person && idsBySegment.get(person.segment)));
+    return cache.wearers={list,ids};
+  }
+
+  // The MP4 export samples the clip twice as often as the editor. Its detector
+  // may allocate different temporary slots. Translate only identities with a
+  // unique, corroborated match on the editor timeline.
+  function exportWearerIds(source,cache,wearerSource,wearerCache) {
+    const own=indexWearers(source,cache);
+    const editor=indexWearers(wearerSource,wearerCache);
+    const editorMoments=indexMoments(wearerSource,wearerCache);
+    const votes=new Map();
+    for (const [i,frame] of indexMoments(source,cache).entries()) {
+      const index=Math.min(editorMoments.length-1,Math.floor((i+.5)*editorMoments.length/cache.frames.length));
+      for (const person of frame.people) {
+        if (!person) continue;
+        const matches=editorMoments[index].people.filter(peer=>peer && overlapsFace(person,peer) &&
+          appearanceError(person.sample,peer.sample)<.24);
+        if (matches.length!==1 || frame.people.some(other=>other && other!==person && overlapsFace(other,matches[0]))) continue;
+        const id=own.ids[i][person.slot], match=editor.ids[index][matches[0].slot];
+        const tally=votes.get(id) || new Map();
+        tally.set(match,(tally.get(match) || 0)+1);
+        votes.set(id,tally);
+      }
+    }
+    const linked=new Map();
+    for (const [id,tally] of votes) {
+      const [[match,count],second]=[...tally].sort((a,b)=>b[1]-a[1]);
+      if (count>=2 && (!second || count>=second[1]*3)) linked.set(id,match);
+    }
+    return own.ids.map(frame=>frame.map(id=>id?.startsWith('subject:') ? id : linked.get(id)));
   }
 
   async function planPlacements(source,cache,edits,signal) {
@@ -1521,15 +1648,7 @@
     }
 
     function recurring(pin,frame,target) {
-      // A similar pose alone can identify the wrong wearer. Require the scene,
-      // face texture, location and scale to agree, with one unambiguous match.
-      const a=pin.person, b=target, scale=Math.max(1,span(a.anchors));
-      if (Math.hypot(a.anchors.nose.x-b.anchors.nose.x,a.anchors.nose.y-b.anchors.nose.y) > .6*scale ||
-          Math.abs(Math.log(Math.max(1,span(b.anchors))/scale)) > .32 ||
-          !repeatedView(pin.at.stamp,frame.stamp) || appearanceError(a.sample,b.sample)>.13) return false;
-      const ambiguous = p=>p && p !== b && appearanceError(a.sample,p.sample)<.19;
-      return !frame.people.some(ambiguous) &&
-        !pin.at.people.some(p=>p && p!==a && appearanceError(p.sample,b.sample)<.19);
+      return sameWearerInView(pin.person,target,pin.at,frame);
     }
 
     // A pin without a detector track still has four texture patches. Follow
@@ -2221,18 +2340,24 @@
 
   async function trackedFacesAt(source,index,subjects,discoverFaces,signal) {
     const motion=tracker(source,subjects,discoverFaces);
-    return frameFaces(await prepareTracking(source,motion,signal,null,index),index) || [];
+    return frameFaces(source,await prepareTracking(source,motion,signal,null,index),index) || [];
+  }
+
+  async function trackedWearers(source,subjects,discoverFaces,signal) {
+    const motion=tracker(source,subjects,discoverFaces);
+    return indexWearers(source,await prepareTracking(source,motion,signal)).list;
   }
 
   async function previewEdits(source,index,edits,subjects,discoverFaces,signal) {
     const motion=tracker(source,subjects,discoverFaces);
     const frames=await preparePlacements(source,motion,edits,signal);
-    return {records:frameFaces(motion.cache,index),placements:frames[index] || [],
+    return {records:frameFaces(source,motion.cache,index),placements:frames[index] || [],
       posterPlacements:frames[source.fitFrameIndex || 0] || []};
   }
 
   async function* renderFrames(source, {frame, photoRect, faces, body, subjects = body?.subjects || faces,
-    discoverFaces = true, newFaceLook = faces[0], momentEdits = [], onFaceCount, onTracking, signal}, movie = false) {
+    discoverFaces = true, newFaceLook = faces[0], momentEdits = [], wearerStyles = {}, wearerSource,
+    onFaceCount, onTracking, signal}, movie = false) {
     signal.throwIfAborted();
     // GIF palettes are expensive on long clips. MP4 encodes full-color,
     // even-sized frames at the editor's working resolution.
@@ -2257,6 +2382,14 @@
     const discover = discoverFaces && Boolean(faces.length);
     const motion = subjects.length ? tracker(source, subjects, discover) : null;
     if (motion && faces.length) await prepareTracking(source,motion,signal,onTracking);
+    let wearerIds;
+    if (motion?.cache.ready && Object.keys(wearerStyles).length) {
+      if (wearerSource && wearerSource!==source) {
+        const editor=tracker(wearerSource,subjects,discover);
+        await prepareTracking(wearerSource,editor,signal);
+        wearerIds=exportWearerIds(source,motion.cache,wearerSource,editor.cache);
+      } else wearerIds=indexWearers(source,motion.cache).ids;
+    }
     const corrections = motion && faces.length && momentEdits.length ? await planPlacements(source,motion.cache,momentEdits,signal) : null;
     const placements = corrections || [];
     if (faces.length) placementCache.set(source,placements);
@@ -2284,8 +2417,9 @@
         if (count > maxFaces) { maxFaces = count; onFaceCount(count); }
       }
       for (const {edit,basis,anatomy} of additions) {
-        const style = styles.get(edit.subjectIndex) ||
-          {look:edit.look ?? newFaceLook?.look, intensity:edit.intensity ?? newFaceLook?.intensity};
+        const registered = styles.get(edit.subjectIndex);
+        const style = {look:edit.look ?? registered?.look ?? newFaceLook?.look,
+          intensity:edit.intensity ?? registered?.intensity ?? newFaceLook?.intensity};
         if (!style.look || !(style.intensity > 0)) continue;
         const points = fitPoints(basis,edit.anchors,anatomy,edit.rotation);
         const sizes = {...edit.sizes,...featureVisibility(edit.replaceProfile ? {} : edit),sequence:true};
@@ -2295,15 +2429,19 @@
       }
       for (let i=tracks.length-1; i>=0; i--) {
         const track = tracks[i];
+        if (!track.visible) continue;
         const registered = styles.get(i);
         const correction = overrides.get(i);
         const edit = correction?.edit;
         if (edit?.removed) continue;
-        const style = registered || (discover && i >= subjects.length && {
+        const defaults = registered || (discover && i >= subjects.length && {
           look:edit?.look ?? subjects[soloLookSource(motion.cache,index)]?.look ?? newFaceLook?.look,
           intensity:edit?.intensity ?? newFaceLook?.intensity
         });
-        if (!track.visible || !style?.look || !(style.intensity > 0)) continue;
+        if (!defaults) continue;
+        const custom=wearerStyles[wearerIds?.[index]?.[i]];
+        const style=custom ? {...defaults,...custom} : defaults;
+        if (!style.look || !(style.intensity > 0)) continue;
         const fit = edit || registered;
         const anatomy = correction?.anatomy || track.anchors;
         const anchors = fit ? fitPoints(correction?.basis || motion.bases[i],fit.anchors,anatomy,fit.rotation) : anatomy;
@@ -2336,5 +2474,5 @@
     }
   }
 
-  window.ClownGifRender = {encode, renderFrames, facesAt, trackedFacesAt, placementsAt, previewEdits, fitPoints};
+  window.ClownGifRender = {encode, renderFrames, facesAt, trackedFacesAt, trackedWearers, placementsAt, previewEdits, fitPoints};
 })();

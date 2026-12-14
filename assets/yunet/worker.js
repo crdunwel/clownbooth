@@ -50,18 +50,20 @@
     return intersection>0.30*(a.width*a.height+b.width*b.height-intersection);
   }
 
-  function detect(pixels,scale) {
+  function detect(pixels,scale,groupTile,profileHints) {
+    // The lowest tier only proposes regions to a separate profile model.
+    const threshold=profileHints ? .70 : groupTile ? .81 : .90;
     rgba.set(pixels);
     model.run();
     const hits=[];
     for (const {stride,width,pixels:count,cls,obj,boxes,points} of heads) {
       const unit=stride/scale;
       for (let p=0;p<count;p++) {
-        // Either nonpositive logit puts the geometric mean below our threshold.
-        const ci=p*4;
-        if (cls[ci]<=0 || obj[ci]<=0) continue;
+        // Both sigmoid outputs must individually exceed threshold squared.
+        const ci=p*4, floor=profileHints ? -.05 : 0;
+        if (cls[ci]<=floor || obj[ci]<=floor) continue;
         const confidence=1/Math.sqrt((1+Math.exp(-cls[ci]))*(1+Math.exp(-obj[ci])));
-        if (confidence<0.9) continue;
+        if (confidence<threshold) continue;
         const gx=p%width, gy=Math.floor(p/width);
         const w=Math.exp(boxes[ci+2])*unit, h=Math.exp(boxes[ci+3])*unit;
         const box={x:(gx+boxes[ci])*unit-w/2,y:(gy+boxes[ci+1])*unit-h/2,width:w,height:h};
@@ -79,7 +81,7 @@
   self.onmessage=async ({data})=>{
     try {
       if (data.code) { await initialize(data); self.postMessage({ready:true}); }
-      else self.postMessage({faces:detect(data.pixels,data.scale)});
+      else self.postMessage({faces:detect(data.pixels,data.scale,data.groupTile,data.profileHints)});
     } catch (error) { self.postMessage({error:error.message || 'YuNet inference failed'}); }
   };
 })();

@@ -291,5 +291,158 @@
     return faces;
   }
 
-  window.ClownDrawing={fit,findPupil};
+  // Large outlined eyes, lipstick and cool-colored flat fills are a better
+  // guide than a human mesh on some cartoons. Keep this out of frame tracking.
+  function illustrated({image:{data},gray}) {
+    let light=0, ink=0, cool=0, lip=0;
+    for(let i=0;i<gray.length;i++) {
+      const r=data[4*i],g=data[4*i+1],b=data[4*i+2];
+      if(gray[i]>210) light++;
+      if(gray[i]<55) ink++;
+      if(Math.max(g,b)>r+18 && gray[i]>70) cool++;
+      if(r>g+18 && r>b+10 && Math.abs(g-b)<25) lip++;
+    }
+    return light>gray.length*.12 && ink>gray.length*.015 && cool>gray.length*.006 && lip>gray.length*.0005;
+  }
+
+  function comics(frame,faces,limit=8) {
+    const {width:w,height:h,scale,gray,image:{data}}=frame;
+    const tags=new Uint8Array(gray.length);
+    for(let i=0;i<tags.length;i++) {
+      const r=data[4*i],g=data[4*i+1],b=data[4*i+2];
+      if(data[4*i+3]<225) continue;
+      if(gray[i]>160 && Math.max(r,g,b)-Math.min(r,g,b)<30) tags[i]=1;
+      else if(r>g+18 && r>b+10 && Math.abs(g-b)<25 && gray[i]>50) tags[i]=2;
+    }
+    const queue=new Int32Array(tags.length), whites=[],lips=[];
+    for(let seed=0;seed<tags.length;seed++) {
+      const kind=tags[seed];
+      if(!kind) continue;
+      let n=1,l=w,r=0,t=h,b=0;
+      queue[0]=seed; tags[seed]=0;
+      function add(i) { if(tags[i]===kind) { tags[i]=0; queue[n++]=i; } }
+      for(let k=0;k<n;k++) {
+        const i=queue[k],x=i%w,y=Math.floor(i/w);
+        l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+        if(x) add(i-1);
+        if(x+1<w) add(i+1);
+        if(y) add(i-w);
+        if(y+1<h) add(i+w);
+      }
+      const width=r-l+1,height=b-t+1;
+      if(n<16 || width<7 || height<4 || width<(kind===1 ? .84 : 1.17)*height || width>4.8*height ||
+         n<.16*width*height || width>w*.74 || l<1 || r>=w-1 || t<1 || b>=h-1) continue;
+      const part={x:(l+r+1)/2,y:(t+b+1)/2,l,r,t,b,n,width,height};
+      if(kind===1) whites.push(part);
+      else if(width>=16 && n>=40 && n<=100000) lips.push({...part,pixels:queue.slice(0,n)});
+    }
+    if(!lips.length || !whites.length || lips.length>80 || whites.length>2000) return faces;
+    const index=(x,y)=>Math.floor(y)*w+Math.floor(x);
+    const fill=(x,y)=>{
+      if(x<0 || x>=w || y<0 || y>=h) return false;
+      const i=index(x,y);
+      return Math.max(data[4*i+1],data[4*i+2])>data[4*i]+17 && gray[i]>65;
+    };
+    const drawn=[];
+    for(const lip of lips.sort((a,b)=>b.n-a.n)) {
+      const {width:d,x,y}=lip;
+      // Check for a big bounded white shape directly above the lip, against
+      // an expanse of colored cheek. Thin highlight streaks aren't eyes.
+      const eyes=whites.filter(e=>e.width>.18*d && e.width<.93*d && e.height>.105*d &&
+        e.height<.57*d && e.n>.016*d*d && Math.abs(e.x-x)<.57*d && y-e.y>.28*d && y-e.y<1.1*d)
+        .sort((a,b)=>b.n-a.n);
+      if(!eyes.length) continue;
+      const a=eyes[0], b=eyes.find(e=>Math.abs(e.x-a.x)>.3*d && Math.abs(e.y-a.y)<.14*d &&
+        e.n>a.n*.36 && Math.abs((e.x+a.x)/2-x)<.24*d);
+      const cy=b?(a.y+b.y)/2:a.y;
+      function cheek(side) {
+        let n=0;
+        for(let i=0;i<9;i++) for(let j=0;j<9;j++) {
+          if(fill(x+side*d*(.4+i*.043),cy+(y-cy)*j/10)) n++;
+        }
+        return n/81;
+      }
+      const left=cheek(-1),right=cheek(1);
+      function ink(e) {
+        let outer=0, dark=0;
+        const r=Math.ceil(d*.07);
+        for(let x=e.l;x<=e.r;x++){
+          let above=false,below=false;
+          for(let y=e.t-r;y<=e.b+r;y++) if(gray[index(x,y)]<65){
+            if(y<e.y)above=true;else below=true;
+            if(y>=e.t&&y<=e.b)dark++;
+          }
+          outer+=Number(above)+Number(below);
+        }
+        return [outer/e.width/2, dark/(e.width*e.height)];
+      }
+      if(Math.max(left,right)<.34 || ink(lip)[0]<.73) continue;
+      const outlined=e=>{ const [rim,dark]=ink(e);return rim>.78 && dark>.08; };
+      if(!outlined(a) || (b && !outlined(b))) continue;
+      const dir=left>right?1:-1;
+      if(!b && (Math.max(left,right)<.5 || Math.min(left,right)>.22 || a.width<.32*d)) continue;
+      const point=(x,y)=>({x:x/scale,y:y/scale});
+      let first,second;
+      if(b) {
+        [first,second]=[a,b].sort((p,q)=>p.x-q.x);
+        // A thick, dark pupil can split the sclera into two components.
+        function complete(e,side) {
+          if(e.width>=.36*d) return e;
+          const edge=whites.find(p=>p!==e && side*(p.x-e.x)>0 &&
+            Math.abs(p.x-e.x)<(e.width+p.width)/2+.13*d &&
+            p.width>.10*d && Math.abs(p.y-e.y)<.08*d && p.height>.5*e.height);
+          return edge ? {x:(Math.min(edge.l,e.l)+Math.max(edge.r,e.r)+1)/2,y:e.y} : e;
+        }
+        first=complete(first,-1);
+        second=complete(second,1);
+      } else {
+        // The pupil often touches the outline at the leading edge.
+        const near={x:a.x+dir*Math.min(.09*d,.25*a.width),y:a.y};
+        const far={x:near.x-dir*.74*d,y:a.y};
+        [first,second]=dir>0?[far,near]:[near,far];
+      }
+      const surface={pixels:lip.pixels,width:w,scale,x:0,y:0};
+      const mouth=surfaceCenter(surface);
+      const nose=point(b?(first.x+second.x)/2:x+dir*.24*d,cy+.56*(y-cy));
+      const anchors={leftEye:point(first.x,first.y),rightEye:point(second.x,second.y),nose,mouth};
+      const eyeSpan=Math.hypot(first.x-second.x,first.y-second.y);
+      const opening={rx:.38,ry:Math.min(.22,.42*a.height/eyeSpan)};
+      const face={anchors,inferred:true,inkLips:contours(surface,anchors),inkEyes:[opening,opening]};
+      if(!b) Object.assign(face,{profile:true,profileSpan:eyeSpan/scale,
+        leftEyeOpacity:dir<0?1:0,rightEyeOpacity:dir>0?1:0,noseOpacity:1,mouthOpacity:1});
+      if(!drawn.some(f=>Math.hypot(f.anchors.mouth.x-mouth.x,f.anchors.mouth.y-mouth.y)<.8*d/scale)) drawn.push(face);
+      if(drawn.length>=limit) break;
+    }
+    if(!drawn.length) return faces;
+    // Reconcile duplicate human-model hits. Small, sharply outlined symbols
+    // with white text on saturated fabric can look like faces to the mesh.
+    function emblem(face) {
+      const {leftEye:l,rightEye:r,nose}=face.anchors;
+      const s=scale*Math.hypot(l.x-r.x,l.y-r.y);
+      if(drawn.length<2 || s>.05*Math.max(w,h) || Math.abs(l.y-r.y)*scale<.4*s) return false;
+      let light=0,black=0,vivid=0,n=0;
+      for(let y=Math.max(0,Math.floor(nose.y*scale-s));y<Math.min(h,nose.y*scale+s);y++) {
+        for(let x=Math.max(0,Math.floor(nose.x*scale-s));x<Math.min(w,nose.x*scale+s);x++) {
+          const i=index(x,y),r=data[4*i],g=data[4*i+1],b=data[4*i+2];
+          if(Math.min(r,g,b)>195) light++;
+          if(Math.max(r,g,b)<75) black++;
+          if(Math.max(r,g,b)-Math.min(r,g,b)>60) vivid++;
+          n++;
+        }
+      }
+      return light>.12*n && black>.04*n && vivid>.3*n;
+    }
+    const pending=new Set(drawn),out=[];
+    for(const face of faces) {
+      const m=face.anchors.mouth;
+      const match=drawn.find(f=>Math.hypot(m.x-f.anchors.mouth.x,m.y-f.anchors.mouth.y)<
+        1.45*Math.hypot(f.anchors.leftEye.x-f.anchors.rightEye.x,f.anchors.leftEye.y-f.anchors.rightEye.y));
+      if(match) {
+        if(pending.delete(match)) out.push(match);
+      } else if(!emblem(face)) out.push(face);
+    }
+    return [...out,...pending].slice(0,limit);
+  }
+
+  window.ClownDrawing={fit,findPupil,illustrated,comics};
 })();
